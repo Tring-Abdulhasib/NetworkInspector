@@ -1,0 +1,625 @@
+import Foundation
+import NIOHTTP1
+import XCTest
+@testable import InspectorCore
+
+final class GraphQLTests: XCTestCase {
+    private let endpoint = URL(string: "https://api.example.com/graphql")!
+
+    func testOperationNameFromBody() {
+        let body = Data(#"{"operationName":"GetUser","query":"query GetUser { me { id } }"}"#.utf8)
+        XCTAssertEqual(GraphQL.operationName(url: endpoint, body: body), "GetUser")
+    }
+
+    func testOperationNameFromDocumentWhenNameMissing() {
+        let body = Data(#"{"query":"mutation   SaveShow($id: ID!) { save(id: $id) }"}"#.utf8)
+        XCTAssertEqual(GraphQL.operationName(url: endpoint, body: body), "SaveShow")
+    }
+
+    func testBatchedOperations() {
+        let body = Data(#"[{"operationName":"A"},{"operationName":"B"}]"#.utf8)
+        XCTAssertEqual(GraphQL.operationName(url: endpoint, body: body), "A, B")
+    }
+
+    func testOperationNameFromGETQuery() {
+        let url = URL(string: "https://api.example.com/graphql?operationName=HomeFeed&variables=%7B%7D")!
+        XCTAssertEqual(GraphQL.operationName(url: url, body: Data()), "HomeFeed")
+    }
+
+    func testNonGraphQLBody() {
+        XCTAssertNil(GraphQL.operationName(url: endpoint, body: Data(#"{"name":"x"}"#.utf8)))
+        XCTAssertNil(GraphQL.operationName(url: endpoint, body: Data("not json".utf8)))
+    }
+}
+
+final class OverrideRuleTests: XCTestCase {
+    private let url = URL(string: "https://api.example.com/v1/user/42?full=1")!
+
+    func testRuleWithoutCriteriaMatchesNothing() {
+        XCTAssertFalse(OverrideRule(name: "empty").matches(method: "GET", url: url, graphQLOperation: nil))
+    }
+
+    func testAllFilledFieldsMustMatch() {
+        let rule = OverrideRule(name: "r", method: "GET", hostContains: "example.com", pathContains: "/user/")
+        XCTAssertTrue(rule.matches(method: "get", url: url, graphQLOperation: nil))
+        XCTAssertFalse(rule.matches(method: "POST", url: url, graphQLOperation: nil))
+        XCTAssertFalse(rule.matches(method: "GET", url: URL(string: "https://other.com/v1/user/1")!, graphQLOperation: nil))
+    }
+
+    func testPathMatchIncludesQuery() {
+        let rule = OverrideRule(name: "r", pathContains: "full=1")
+        XCTAssertTrue(rule.matches(method: "GET", url: url, graphQLOperation: nil))
+    }
+
+    func testDisabledRuleDoesNotMatch() {
+        let rule = OverrideRule(name: "r", isEnabled: false, hostContains: "example.com")
+        XCTAssertFalse(rule.matches(method: "GET", url: url, graphQLOperation: nil))
+    }
+
+    func testGraphQLOperationMatchesInsideBatch() {
+        let rule = OverrideRule(name: "r", graphQLOperation: "getuser")
+        XCTAssertTrue(rule.matches(method: "POST", url: url, graphQLOperation: "Other, GetUser"))
+        XCTAssertFalse(rule.matches(method: "POST", url: url, graphQLOperation: "GetUserDetails"))
+        XCTAssertFalse(rule.matches(method: "POST", url: url, graphQLOperation: nil))
+    }
+
+    func testRuleFromRecordPrefillsResponse() {
+        var record = HTTPRecord(clientAddress: "127.0.0.1", method: "POST", url: URL(string: "https://api.example.com/graphql")!,
+                                requestHeaders: [], requestBody: Data(), graphQLOperation: "GetUser")
+        record.statusCode = 201
+        record.responseHeaders = [HeaderField(name: "Content-Type", value: "application/json"),
+                                  HeaderField(name: "Content-Encoding", value: "gzip")]
+        record.responseBody = Data(#"{"b":1,"a":2}"#.utf8)
+        let rule = OverrideRule.from(record)
+        XCTAssertEqual(rule.graphQLOperation, "GetUser")
+        XCTAssertEqual(rule.pathContains, "")
+        XCTAssertEqual(rule.statusCode, 201)
+        XCTAssertEqual(rule.headers.map(\.name), ["Content-Type"])
+        XCTAssertTrue(rule.body.contains("\"a\" : 2"))
+    }
+
+    func testStoreRoundTrip() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = OverrideStore(fileURL: file)
+        store.rules = [OverrideRule(name: "saved", hostContains: "x.com")]
+        XCTAssertEqual(OverrideStore(fileURL: file).rules.map(\.name), ["saved"])
+    }
+}
+
+final class ProfileBuilderTests: XCTestCase {
+    private let der: [UInt8] = Array("certificate".utf8)
+
+    private func payloads(_ data: Data) throws -> [[String: Any]] {
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertEqual(plist["PayloadType"] as? String, "Configuration")
+        return try XCTUnwrap(plist["PayloadContent"] as? [[String: Any]])
+    }
+
+    func testProfileWithWiFi() throws {
+        let settings = ProfileSettings(ssid: "Office", password: "secret", proxyHost: "192.168.1.20", proxyPort: 9090)
+        let content = try payloads(ProfileBuilder.build(certificateDER: der, settings: settings))
+        XCTAssertEqual(content.count, 2)
+        XCTAssertEqual(content[0]["PayloadType"] as? String, "com.apple.security.root")
+        XCTAssertEqual(content[0]["PayloadContent"] as? Data, Data(der))
+        let wifi = content[1]
+        XCTAssertEqual(wifi["PayloadType"] as? String, "com.apple.wifi.managed")
+        XCTAssertEqual(wifi["SSID_STR"] as? String, "Office")
+        XCTAssertEqual(wifi["Password"] as? String, "secret")
+        XCTAssertEqual(wifi["ProxyType"] as? String, "Manual")
+        XCTAssertEqual(wifi["ProxyServer"] as? String, "192.168.1.20")
+        XCTAssertEqual(wifi["ProxyServerPort"] as? Int, 9090)
+    }
+
+    func testMissingPasswordLeavesOutTheWiFiPayload() throws {
+        // Apple TV cannot prompt for a password during install and rejects the whole profile.
+        let settings = ProfileSettings(ssid: "Office", password: "", proxyHost: "10.0.0.2", proxyPort: 9090)
+        XCTAssertEqual(try payloads(ProfileBuilder.build(certificateDER: der, settings: settings)).count, 1)
+    }
+
+    func testWiFiPayloadMatchesAppleConfiguratorFormat() throws {
+        let settings = ProfileSettings(ssid: "Office", password: "secret", proxyHost: "10.0.0.2", proxyPort: 9090)
+        let wifi = try payloads(ProfileBuilder.build(certificateDER: der, settings: settings))[1]
+        XCTAssertEqual(wifi["EncryptionType"] as? String, "WPA")
+        XCTAssertEqual(wifi["CaptiveBypass"] as? Bool, false)
+        XCTAssertEqual(wifi["DisableAssociationMACRandomization"] as? Bool, false)
+        XCTAssertEqual(wifi["AutoJoin"] as? Bool, true)
+    }
+
+    func testCertificateOnlyWithoutWiFiName() throws {
+        let settings = ProfileSettings(ssid: "  ", proxyHost: "10.0.0.2", proxyPort: 9090)
+        XCTAssertEqual(try payloads(ProfileBuilder.build(certificateDER: der, settings: settings)).count, 1)
+    }
+
+    func testIdentifiersAreStableSoReinstallsReplace() throws {
+        let a = ProfileSettings(ssid: "Office", password: "x", proxyHost: "10.0.0.2", proxyPort: 9090)
+        var b = a
+        b.proxyHost = "10.0.0.3"
+        let first = try payloads(ProfileBuilder.build(certificateDER: der, settings: a))
+        let second = try payloads(ProfileBuilder.build(certificateDER: der, settings: b))
+        XCTAssertEqual(first.map { $0["PayloadUUID"] as? String }, second.map { $0["PayloadUUID"] as? String })
+    }
+}
+
+final class CertificateAuthorityTests: XCTestCase {
+    func testCreatesOnceThenReloads() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = try CertificateAuthority(directory: directory)
+        let second = try CertificateAuthority(directory: directory)
+        XCTAssertEqual(first.der, second.der)
+        XCTAssertTrue(first.pem.hasPrefix("-----BEGIN CERTIFICATE-----"))
+        XCTAssertNotNil(SecCertificateCreateWithData(nil, Data(first.der) as CFData), "DER must be a valid certificate")
+    }
+
+    func testIssuesHostCertificates() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ca = try CertificateAuthority(directory: directory)
+        XCTAssertNoThrow(try ca.serverContext(for: "api.example.com"))
+        XCTAssertNoThrow(try ca.serverContext(for: "192.168.1.20"))
+        XCTAssertTrue(try ca.serverContext(for: "API.example.com") === ca.serverContext(for: "api.example.com"))
+    }
+
+    func testIPAddressDetection() {
+        XCTAssertEqual(CertificateAuthority.ipAddressBytes("10.0.0.1"), [10, 0, 0, 1])
+        XCTAssertEqual(CertificateAuthority.ipAddressBytes("[::1]")?.count, 16)
+        XCTAssertNil(CertificateAuthority.ipAddressBytes("example.com"))
+    }
+}
+
+final class ParsingTests: XCTestCase {
+    func testAuthority() {
+        XCTAssertEqual(ConnectionRouter.parseAuthority("api.example.com:8443")?.0, "api.example.com")
+        XCTAssertEqual(ConnectionRouter.parseAuthority("api.example.com:8443")?.1, 8443)
+        XCTAssertEqual(ConnectionRouter.parseAuthority("example.com")?.1, 443)
+        XCTAssertEqual(ConnectionRouter.parseAuthority("[::1]:9000")?.0, "::1")
+        XCTAssertEqual(ConnectionRouter.parseAuthority("[::1]:9000")?.1, 9000)
+    }
+
+    func testSimulatorListing() {
+        let json = """
+        {"devices":{
+          "com.apple.CoreSimulator.SimRuntime.iOS-26-2":[{"udid":"A","name":"iPhone 17","state":"Booted"},{"udid":"B","name":"iPhone SE","state":"Shutdown"}],
+          "com.apple.CoreSimulator.SimRuntime.tvOS-26-0":[{"udid":"C","name":"Apple TV 4K","state":"Booted"}]
+        }}
+        """
+        let simulators = SimulatorManager.parse(Data(json.utf8))
+        XCTAssertEqual(simulators.map(\.udid), ["A", "C"])
+        XCTAssertEqual(simulators.map(\.runtime), ["iOS 26.2", "tvOS 26.0"])
+    }
+
+    func testNetworkServices() {
+        let output = "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Bluetooth PAN\nUSB 10/100/1000 LAN\n"
+        XCTAssertEqual(SystemProxy.parseServices(output), ["Wi-Fi", "USB 10/100/1000 LAN"])
+    }
+
+    func testProxySetting() {
+        let output = "Enabled: Yes\nServer: proxy.corp\nPort: 8080\nAuthenticated Proxy Enabled: 0\n"
+        XCTAssertEqual(SystemProxy.parseProxy(output), .init(enabled: true, server: "proxy.corp", port: 8080))
+        XCTAssertEqual(SystemProxy.parseProxy("Enabled: No\nServer: \nPort: 0\n").enabled, false)
+    }
+}
+
+final class TLSHealthTests: XCTestCase {
+    func testUntrustedClientIsNotMistakenForPinning() {
+        let health = TLSHealth()
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.5", host: "a.com"), .clientDoesNotTrustCertificate)
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.5", host: "a.com"), .clientDoesNotTrustCertificate)
+        XCTAssertFalse(health.shouldPassThrough(host: "a.com"))
+    }
+
+    func testHostIsPassedThroughAfterTwoRejectionsFromATrustingClient() {
+        let health = TLSHealth()
+        health.handshakeSucceeded(client: "10.0.0.5")
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.5", host: "pinned.com"), .rejectedOnce)
+        XCTAssertFalse(health.shouldPassThrough(host: "pinned.com"))
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.5", host: "pinned.com"), .pinnedNowPassingThrough)
+        XCTAssertTrue(health.shouldPassThrough(host: "PINNED.com"))
+        health.clearPinned()
+        XCTAssertFalse(health.shouldPassThrough(host: "pinned.com"))
+    }
+
+    func testUntrustedDeviceKeepsWorkingThenRetriesDecryption() {
+        let health = TLSHealth()
+        let start = Date()
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.9", host: "a.com", now: start), .clientDoesNotTrustCertificate)
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.9", host: "b.com", now: start), .clientDoesNotTrustCertificate)
+        XCTAssertEqual(health.handshakeFailed(client: "10.0.0.9", host: "c.com", now: start), .clientDoesNotTrustCertificatePassingThrough)
+        XCTAssertTrue(health.shouldPassThrough(host: "anything.com", client: "10.0.0.9", now: start.addingTimeInterval(30)))
+        XCTAssertFalse(health.shouldPassThrough(host: "anything.com", client: "10.0.0.10", now: start.addingTimeInterval(30)))
+        XCTAssertFalse(health.shouldPassThrough(host: "anything.com", client: "10.0.0.9", now: start.addingTimeInterval(61)))
+        XCTAssertTrue(health.pinned.isEmpty, "An untrusted device must not mark hosts as pinned")
+    }
+
+    func testApplePinnedServicesAreNeverDecrypted() {
+        let health = TLSHealth()
+        XCTAssertTrue(health.shouldPassThrough(host: "gateway.icloud.com", client: "192.168.1.42"))
+        XCTAssertTrue(health.shouldPassThrough(host: "init.itunes.apple.com", client: "192.168.1.42"))
+        XCTAssertTrue(health.shouldPassThrough(host: "APPLE.COM", client: "192.168.1.42"))
+        XCTAssertFalse(health.shouldPassThrough(host: "pineapple.com", client: "192.168.1.42"))
+        XCTAssertFalse(health.shouldPassThrough(host: "api.example.com", client: "192.168.1.42"))
+    }
+
+    /// Regression: one pinned SDK retrying must not make a device that trusts the certificate look untrusted.
+    func testRetriesOnOneHostDoNotMarkTheDeviceUntrusted() {
+        let health = TLSHealth()
+        for _ in 0..<5 {
+            XCTAssertEqual(health.handshakeFailed(client: "192.168.1.42", host: "pinned-sdk.com"), .clientDoesNotTrustCertificate)
+        }
+        XCTAssertFalse(health.shouldPassThrough(host: "api.example.com", client: "192.168.1.42"))
+    }
+
+    func testASuccessfulDecryptEndsTheDevicePassThrough() {
+        let health = TLSHealth()
+        let start = Date()
+        for host in ["a.com", "b.com", "c.com"] { _ = health.handshakeFailed(client: "192.168.1.42", host: host, now: start) }
+        XCTAssertTrue(health.shouldPassThrough(host: "api.example.com", client: "192.168.1.42", now: start))
+        health.handshakeSucceeded(client: "192.168.1.42")
+        XCTAssertFalse(health.shouldPassThrough(host: "api.example.com", client: "192.168.1.42", now: start))
+    }
+
+    func testExcludedHostsIncludeSubdomains() {
+        let health = TLSHealth()
+        health.setExcluded(["apple.com", " "])
+        XCTAssertTrue(health.shouldPassThrough(host: "gateway.icloud.apple.com"))
+        XCTAssertTrue(health.shouldPassThrough(host: "apple.com"))
+        XCTAssertFalse(health.shouldPassThrough(host: "notapple.com"))
+    }
+}
+
+/// Runs the real proxy on a local port. Uses only override rules and local pages, so it needs no internet.
+final class ProxyServerIntegrationTests: XCTestCase {
+    private var directory: URL!
+    private var server: ProxyServer!
+    private var port = 0
+    private let events = EventCollector()
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let ca = try CertificateAuthority(directory: directory)
+        let store = OverrideStore(fileURL: nil)
+        store.rules = [
+            OverrideRule(name: "user", hostContains: "api.test", pathContains: "/user", statusCode: 418, body: #"{"mocked":true}"#),
+            OverrideRule(name: "gql", graphQLOperation: "GetShow", body: #"{"data":{"show":null}}"#),
+            OverrideRule(name: "drop", pathContains: "/drop", action: .fail)
+        ]
+        let collector = events
+        server = ProxyServer(
+            certificateAuthority: ca,
+            overrides: store,
+            profile: { try? ProfileBuilder.build(certificateDER: ca.der, settings: ProfileSettings(ssid: "Office", proxyHost: "10.0.0.2", proxyPort: 9090)) },
+            onEvent: { collector.append($0) }
+        )
+        port = Int.random(in: 20_000...40_000)
+        try server.start(port: port)
+    }
+
+    override func tearDown() {
+        server.stop()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func proxiedSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [
+            kCFNetworkProxiesHTTPEnable as String: true,
+            kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPPort as String: port
+        ]
+        return URLSession(configuration: configuration)
+    }
+
+    func testOverrideAnswersWithoutTheNetwork() async throws {
+        let (data, response) = try await proxiedSession().data(from: URL(string: "http://api.test/user/1")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 418)
+        XCTAssertEqual(String(data: data, encoding: .utf8), #"{"mocked":true}"#)
+
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let updated = events.updated.first { $0.url.path == "/user/1" }
+        XCTAssertEqual(updated?.overrideName, "user")
+        XCTAssertEqual(updated?.statusCode, 418)
+    }
+
+    func testGraphQLOverrideMatchesByOperationName() async throws {
+        var request = URLRequest(url: URL(string: "http://api.test/graphql")!)
+        request.httpMethod = "POST"
+        request.httpBody = Data(#"{"operationName":"GetShow","query":"query GetShow { show { id } }"}"#.utf8)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, _) = try await proxiedSession().data(for: request)
+        XCTAssertEqual(String(data: data, encoding: .utf8), #"{"data":{"show":null}}"#)
+    }
+
+    func testFailOverrideDropsTheConnection() async {
+        do {
+            _ = try await proxiedSession().data(from: URL(string: "http://api.test/drop")!)
+            XCTFail("Expected the connection to be dropped")
+        } catch {
+            // Expected.
+        }
+    }
+
+    func testServesProfileDirectly() async throws {
+        let url = URL(string: "http://127.0.0.1:\(port)/tv")!
+        let (data, response) = try await URLSession(configuration: .ephemeral).data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type"), "application/x-apple-aspen-config")
+        XCTAssertNotNil(try PropertyListSerialization.propertyList(from: data, format: nil))
+    }
+
+    func testServesSetupHostThroughTheProxy() async throws {
+        let (data, response) = try await proxiedSession().data(from: URL(string: "http://inspector.setup/")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Install profile"))
+    }
+}
+
+final class BaseURLTests: XCTestCase {
+    private func record(_ url: String) -> HTTPRecord {
+        HTTPRecord(clientAddress: "127.0.0.1", method: "GET", url: URL(string: url)!,
+                   requestHeaders: [], requestBody: Data(), graphQLOperation: nil)
+    }
+
+    func testBaseURLDropsPathAndDefaultPort() {
+        XCTAssertEqual(record("https://api.example.com/v1/user?id=1").baseURL, "https://api.example.com")
+        XCTAssertEqual(record("https://api.example.com:443/v1").baseURL, "https://api.example.com")
+        XCTAssertEqual(record("http://example.com:80/").baseURL, "http://example.com")
+    }
+
+    func testBaseURLKeepsSchemeAndCustomPort() {
+        XCTAssertEqual(record("http://localhost:8080/health").baseURL, "http://localhost:8080")
+        XCTAssertNotEqual(record("http://example.com/").baseURL, record("https://example.com/").baseURL)
+    }
+}
+
+final class BodyFormatTests: XCTestCase {
+    func testFormBodyDecodesPlusPercentAndDuplicates() {
+        let fields = FormEncoding.parse("pageName=PLUS%20LIVE%3AGLOBAL&q=a+b&empty=&tag=1&tag=2&.a")
+        XCTAssertEqual(fields, [
+            KeyValue("pageName", "PLUS LIVE:GLOBAL"), KeyValue("q", "a b"), KeyValue("empty", ""),
+            KeyValue("tag", "1"), KeyValue("tag", "2"), KeyValue(".a", "")
+        ])
+    }
+
+    func testAnalyticsBeaconIsShownAsATable() {
+        let body = "ndh=1&c.&a.&AppID=MyApp%2010.0&DeviceName=AppleTV14%2C1&.a&.c&pageName=PLUS%20LIVE"
+        let content = BodyContent(data: Data(body.utf8), contentType: "application/x-www-form-urlencoded")
+        XCTAssertEqual(content.availableFormats.first, .table)
+        XCTAssertTrue(content.tableRows.contains(KeyValue("AppID", "MyApp 10.0")))
+        XCTAssertTrue(content.tableRows.contains(KeyValue("DeviceName", "AppleTV14,1")))
+    }
+
+    func testFormWithoutContentTypeIsDetected() {
+        XCTAssertTrue(FormEncoding.looksLikeForm("a=1&b=2"))
+        XCTAssertFalse(FormEncoding.looksLikeForm("hello world"))
+        XCTAssertFalse(FormEncoding.looksLikeForm("<html>a=1</html> x"))
+    }
+
+    func testJSONOffersPrettyAndFlattenedTable() {
+        let body = #"{"data":{"items":[{"id":7,"live":true}],"name":null}}"#
+        let content = BodyContent(data: Data(body.utf8), contentType: "application/json")
+        XCTAssertEqual(content.availableFormats, [.json, .table, .raw, .hex])
+        XCTAssertEqual(content.tableRows, [
+            KeyValue("data.items[0].id", "7"), KeyValue("data.items[0].live", "true"), KeyValue("data.name", "null")
+        ])
+        XCTAssertTrue(content.text(for: .json)?.contains("\"items\" : [") == true)
+    }
+
+    func testQueryParametersAreDecoded() {
+        let url = URL(string: "https://x.com/b/ss?AQB=1&pageName=Home%20Page&q=a+b")!
+        XCTAssertEqual(FormEncoding.queryParameters(of: url), [KeyValue("AQB", "1"), KeyValue("pageName", "Home Page"), KeyValue("q", "a b")])
+        XCTAssertEqual(FormEncoding.queryParameters(of: URL(string: "https://x.com/")!), [])
+    }
+
+    func testTableAsJSONGroupsDuplicates() throws {
+        let content = BodyContent(data: Data("a=1&b=2&a=3".utf8), contentType: nil)
+        let object = try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(content.tableAsJSON).utf8)) as? [String: Any]
+        XCTAssertEqual(object?["a"] as? [String], ["1", "3"])
+        XCTAssertEqual(object?["b"] as? String, "2")
+    }
+
+    func testHexDumpLayout() {
+        let dump = HexDump.render(Data("Hello, hex dump!\u{0}".utf8))
+        let lines = dump.split(separator: "\n")
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].hasPrefix("00000000  48 65 6c 6c 6f 2c 20 68  65 78 20 64 75 6d 70 21  |Hello, hex dump!|"))
+        XCTAssertTrue(lines[1].hasPrefix("00000010  00"))
+        XCTAssertTrue(lines[1].hasSuffix("|.|"))
+    }
+
+    func testBinaryOnlyOffersHex() {
+        let content = BodyContent(data: Data([0xff, 0xfe, 0x00, 0x80]), contentType: "application/octet-stream")
+        XCTAssertEqual(content.availableFormats, [.hex])
+    }
+}
+
+final class SystemProxyTests: XCTestCase {
+    typealias Setting = SystemProxy.ProxySetting
+
+    func testOwnProxyIsRecognised() {
+        XCTAssertTrue(SystemProxy.isOwnProxy(Setting(enabled: true, server: "127.0.0.1", port: 9090), port: 9090))
+        XCTAssertTrue(SystemProxy.isOwnProxy(Setting(enabled: true, server: "localhost", port: 9090), port: 9090))
+        XCTAssertFalse(SystemProxy.isOwnProxy(Setting(enabled: false, server: "127.0.0.1", port: 9090), port: 9090))
+        XCTAssertFalse(SystemProxy.isOwnProxy(Setting(enabled: true, server: "127.0.0.1", port: 8888), port: 9090), "Charles is the user's own setting")
+        XCTAssertFalse(SystemProxy.isOwnProxy(Setting(enabled: true, server: "10.0.0.2", port: 9090), port: 9090))
+    }
+
+    /// Regression: a leftover 127.0.0.1:9090 saved as the "previous" setting was put back on quit, cutting the
+    /// Mac off the internet.
+    func testLeftoverOwnProxyIsNeverRestored() {
+        let saved = SystemProxy.SavedService(
+            service: "Wi-Fi",
+            web: Setting(enabled: true, server: "127.0.0.1", port: 9090),
+            secure: Setting(enabled: true, server: "corp-proxy.example.com", port: 3128)
+        ).forgettingOwnProxy(port: 9090)
+        XCTAssertFalse(saved.web.enabled)
+        XCTAssertEqual(saved.secure, Setting(enabled: true, server: "corp-proxy.example.com", port: 3128))
+    }
+}
+
+final class TrafficSourceTests: XCTestCase {
+    func testSimulatorAppPathGivesItsDevice() {
+        let path = "/Users/me/Library/Developer/CoreSimulator/Devices/9228C2F7-1374-4E69-947C-1D03F9CC189E/data/Containers/Bundle/Application/5F6A1B03/My App.app/My App"
+        XCTAssertEqual(LocalOrigin.from(executablePath: path), .simulator(udid: "9228C2F7-1374-4E69-947C-1D03F9CC189E", app: "My App"))
+    }
+
+    func testSimulatorRuntimeAndMacPaths() {
+        XCTAssertEqual(LocalOrigin.from(executablePath: "/Library/Developer/CoreSimulator/Volumes/iOS_23A/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.0.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/nsurlsessiond"), .simulatorSystem)
+        XCTAssertEqual(LocalOrigin.from(executablePath: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"), .mac(app: "Google Chrome"))
+        XCTAssertEqual(LocalOrigin.from(executablePath: "/usr/bin/curl"), .mac(app: "curl"))
+    }
+
+    /// Opens a real connection from this process and checks the kernel scan attributes it to us.
+    func testScanFindsTheProcessThatOwnsAConnection() throws {
+        let server = socket(AF_INET, SOCK_STREAM, 0)
+        let client = socket(AF_INET, SOCK_STREAM, 0)
+        defer { Darwin.close(server); Darwin.close(client) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = Darwin.bind(server, $0, length); _ = getsockname(server, $0, &length) }
+        }
+        XCTAssertEqual(Darwin.listen(server, 1), 0)
+        let serverPort = UInt16(bigEndian: address.sin_port)
+        let connected = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(client, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(connected, 0)
+        var local = sockaddr_in()
+        var localLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &local) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(client, $0, &localLength) }
+        }
+        let clientPort = UInt16(bigEndian: local.sin_port)
+
+        let found = LocalProcessResolver.scan(serverPort: serverPort)
+        let ownPath = try XCTUnwrap(found[clientPort]?.path, "the scan should see this process's own connection")
+        XCTAssertEqual(found[clientPort]?.pid, getpid())
+        XCTAssertEqual(ownPath, Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } ?? ownPath)
+    }
+
+    func testLaunchdSimArgumentGivesTheDevice() {
+        XCTAssertEqual(LocalProcessResolver.deviceID(inPath: "/Users/me/Library/Developer/CoreSimulator/Devices/CF8FD0A4-2215-49F6-A9D0-DFF2DE85924C/data/var/run/launchd_bootstrap.plist"),
+                       "CF8FD0A4-2215-49F6-A9D0-DFF2DE85924C")
+        XCTAssertNil(LocalProcessResolver.deviceID(inPath: "/usr/libexec/launchd_sim"))
+    }
+
+    func testAppleTVUserAgents() {
+        XCTAssertEqual(DeviceDescriptor.parse(userAgent: "Mozilla/5.0 (Apple TV; CPU OS 27_2 like Mac OS X; en-IN)"),
+                       DeviceDescriptor(kind: .appleTV, os: "tvOS 27.2"))
+        XCTAssertEqual(DeviceDescriptor.parse(userAgent: "MyApp/10.0 (com.example.myapp.tvos; build:7; tvOS 27.2.0) Alamofire/5.9.1"),
+                       DeviceDescriptor(kind: .appleTV, os: "tvOS 27.2"))
+    }
+
+    func testIPhoneAndIPadUserAgents() {
+        XCTAssertEqual(DeviceDescriptor.parse(userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15"),
+                       DeviceDescriptor(kind: .iPhone, os: "iOS 26.1"))
+        XCTAssertEqual(DeviceDescriptor.parse(userAgent: "Mozilla/5.0 (iPad; CPU OS 26_0 like Mac OS X)"),
+                       DeviceDescriptor(kind: .iPad, os: "iPadOS 26.0"))
+    }
+
+    func testPlainCFNetworkAgentSaysNothing() {
+        XCTAssertNil(DeviceDescriptor.parse(userAgent: "MS%20NOW/1 CFNetwork/3896.200.61 Darwin/27.2.0"))
+    }
+
+    func testAllSimulatorsParseIncludesShutDownOnes() {
+        let json = #"{"devices":{"com.apple.CoreSimulator.SimRuntime.tvOS-26-0":[{"udid":"A","name":"Apple TV 4K","state":"Shutdown"},{"udid":"B","name":"Apple TV","state":"Booted"}]}}"#
+        XCTAssertEqual(SimulatorManager.parse(Data(json.utf8)).map(\.udid), ["B"])
+        XCTAssertEqual(Set(SimulatorManager.parse(Data(json.utf8), bootedOnly: false).map(\.udid)), ["A", "B"])
+    }
+}
+
+final class PinTests: XCTestCase {
+    func testTogglePinsAndUnpins() {
+        var pins = Pins()
+        pins.toggle(.host, "https://api.example.com")
+        XCTAssertTrue(pins.contains(.host, "https://api.example.com"))
+        XCTAssertFalse(pins.contains(.endpoint, "https://api.example.com"), "kinds are separate")
+        pins.toggle(.host, "https://api.example.com")
+        XCTAssertFalse(pins.contains(.host, "https://api.example.com"))
+    }
+
+    func testPinsSurviveARelaunch() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PinTests-\(UUID())"))
+        var pins = Pins()
+        pins.toggle(.device, "192.168.1.42")
+        pins.toggle(.app, "My App")
+        pins.save(to: defaults)
+        XCTAssertEqual(Pins.load(from: defaults), pins)
+    }
+
+    func testPinnedFirstKeepsOrderWithinEachPart() {
+        XCTAssertEqual(["a", "b", "c", "d"].pinnedFirst { $0 == "c" || $0 == "b" }, ["b", "c", "a", "d"])
+    }
+
+    func testEndpointKeyIgnoresQueryAndSeparatesGraphQLOperations() {
+        func record(_ url: String, _ method: String = "GET", operation: String? = nil) -> HTTPRecord {
+            HTTPRecord(clientAddress: "127.0.0.1", method: method, url: URL(string: url)!, requestHeaders: [],
+                       requestBody: Data(), graphQLOperation: operation)
+        }
+        XCTAssertEqual(record("https://api.x.com/v1/shows?page=1").endpointKey, record("https://api.x.com/v1/shows?page=2").endpointKey)
+        XCTAssertNotEqual(record("https://api.x.com/v1/shows").endpointKey, record("https://api.x.com/v1/shows", "POST").endpointKey)
+        XCTAssertNotEqual(record("https://x.com/graphql", "POST", operation: "Home").endpointKey,
+                          record("https://x.com/graphql", "POST", operation: "Search").endpointKey)
+    }
+}
+
+final class UpstreamTests: XCTestCase {
+    /// Regression: "enable = false" keys still route through the system proxy, which loops back into us.
+    func testUpstreamIgnoresTheSystemProxy() {
+        XCTAssertTrue(Upstream.directConnection.isEmpty)
+    }
+}
+
+final class UpgradeDetectionTests: XCTestCase {
+    func testWebSocketUpgradeIsDetected() {
+        var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/socket")
+        head.headers.add(name: "Connection", value: "keep-alive, Upgrade")
+        head.headers.add(name: "Upgrade", value: "websocket")
+        XCTAssertTrue(ProxyHTTPHandler.isUpgrade(head))
+    }
+
+    func testPlainRequestIsNotAnUpgrade() {
+        var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/")
+        head.headers.add(name: "Connection", value: "keep-alive")
+        XCTAssertFalse(ProxyHTTPHandler.isUpgrade(head))
+        head.headers.add(name: "Upgrade", value: "websocket")
+        XCTAssertFalse(ProxyHTTPHandler.isUpgrade(head), "Upgrade without Connection: upgrade is not an upgrade request")
+    }
+}
+
+final class LocalPagesTests: XCTestCase {
+    private let pages = LocalPages(certificateDER: [1, 2, 3], certificatePEM: "pem", profile: { Data("profile".utf8) })
+
+    func testProfileIsServedInlineSoIOSOffersToInstallIt() {
+        let page = pages.response(for: "/tv")
+        XCTAssertEqual(page.headers.first { $0.name == "Content-Type" }?.value, "application/x-apple-aspen-config")
+        XCTAssertNil(page.headers.first { $0.name == "Content-Disposition" })
+    }
+
+    func testDetectsIPhoneBrowsersThatCannotInstallProfiles() {
+        let chrome = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0 Mobile/15E148 Safari/604.1"
+        let safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+        XCTAssertEqual(LocalPages.nonSafariBrowser(chrome), "Chrome")
+        XCTAssertNil(LocalPages.nonSafariBrowser(safari))
+        XCTAssertNil(LocalPages.nonSafariBrowser(nil))
+        XCTAssertTrue(String(decoding: pages.response(for: "/", userAgent: chrome).body, as: UTF8.self).contains("Open this page in Safari"))
+        XCTAssertFalse(String(decoding: pages.response(for: "/", userAgent: safari).body, as: UTF8.self).contains("Open this page in Safari"))
+    }
+}
+
+final class EventCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [TrafficEvent] = []
+
+    func append(_ event: TrafficEvent) {
+        lock.lock(); events.append(event); lock.unlock()
+    }
+
+    var updated: [HTTPRecord] {
+        lock.lock(); defer { lock.unlock() }
+        return events.compactMap { if case .updated(let record) = $0 { return record } else { return nil } }
+    }
+}
