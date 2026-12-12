@@ -23,44 +23,73 @@ struct RecordDetailView: View {
             .labelsHidden()
             .frame(maxWidth: 260)
             .padding(8)
-            GeometryReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        let editorMinHeight = max(320, proxy.size.height - 160)
-                        switch tab {
-                        case .request:
-                            let query = FormEncoding.queryParameters(of: record.url)
-                            if !query.isEmpty {
-                                QueryParametersView(rows: query)
-                            }
-                            HeadersView(headers: record.requestHeaders)
-                            BodyView(
-                                data: record.requestBody,
-                                contentType: record.requestContentType,
-                                totalSize: record.requestBody.count,
-                                editorMinHeight: editorMinHeight
-                            )
-                            .equatable()
-                        case .response:
-                            if record.state == .completed {
-                                HeadersView(headers: record.responseHeaders)
-                                BodyView(
-                                    data: record.responseBody,
-                                    contentType: record.responseContentType,
-                                    totalSize: record.responseSize,
-                                    editorMinHeight: editorMinHeight
-                                )
-                                .equatable()
-                            } else {
-                                Text(stateMessage).foregroundStyle(.secondary)
-                            }
+            Divider()
+            switch tab {
+            case .request:
+                let query = FormEncoding.queryParameters(of: record.url)
+                detailSplit(
+                    hasMetadata: !query.isEmpty || !record.requestHeaders.isEmpty,
+                    emptyLabel: "No query parameters or headers",
+                    metadata: {
+                        if !query.isEmpty {
+                            QueryParametersView(rows: query)
                         }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                        HeadersView(headers: record.requestHeaders)
+                    },
+                    data: record.requestBody,
+                    contentType: record.requestContentType,
+                    totalSize: record.requestBody.count
+                )
+            case .response:
+                if record.state == .completed {
+                    detailSplit(
+                        hasMetadata: !record.responseHeaders.isEmpty,
+                        emptyLabel: "No headers",
+                        metadata: {
+                            HeadersView(headers: record.responseHeaders)
+                        },
+                        data: record.responseBody,
+                        contentType: record.responseContentType,
+                        totalSize: record.responseSize
+                    )
+                } else {
+                    Text(stateMessage)
+                        .foregroundStyle(.secondary)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func detailSplit<Metadata: View>(
+        hasMetadata: Bool,
+        emptyLabel: String,
+        @ViewBuilder metadata: () -> Metadata,
+        data: Data,
+        contentType: String?,
+        totalSize: Int
+    ) -> some View {
+        HSplitView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if hasMetadata {
+                        metadata()
+                    } else {
+                        Text(emptyLabel).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minWidth: 220, idealWidth: 340, maxHeight: .infinity)
+
+            BodyView(data: data, contentType: contentType, totalSize: totalSize)
+                .equatable()
+                .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var stateMessage: String {
@@ -126,8 +155,12 @@ private struct HeadersView: View {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
                         GridRow {
-                            Text(header.name).foregroundStyle(.secondary)
-                            Text(header.value).textSelection(.enabled)
+                            Text(header.name)
+                                .foregroundStyle(.secondary)
+                                .layoutPriority(1)
+                            Text(header.value)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.system(.callout, design: .monospaced))
                     }
@@ -148,7 +181,7 @@ private struct QueryParametersView: View {
                 Spacer()
                 CopyMenu(rows: rows, shownText: rows.map { "\($0.name) = \($0.value)" }.joined(separator: "\n"), rawText: nil)
             }
-            KeyValueTable(rows: rows)
+            KeyValueTable(rows: rows, maxNameWidth: 160)
         }
     }
 }
@@ -157,7 +190,6 @@ private struct BodyView: View, Equatable {
     let data: Data
     let contentType: String?
     let totalSize: Int
-    let editorMinHeight: CGFloat
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("preferredBodyFormat") private var preferredFormat = ""
     @State private var chosenFormat: BodyFormat?
@@ -168,8 +200,7 @@ private struct BodyView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.data == rhs.data &&
         lhs.contentType == rhs.contentType &&
-        lhs.totalSize == rhs.totalSize &&
-        lhs.editorMinHeight == rhs.editorMinHeight
+        lhs.totalSize == rhs.totalSize
     }
 
     /// The format picked for this body, else the last one picked anywhere if it applies, else the best fit.
@@ -182,7 +213,7 @@ private struct BodyView: View, Equatable {
     var body: some View {
         let content = BodyContent(data: data, contentType: contentType)
         let format = selectedFormat(from: content.availableFormats)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text("Body").font(.headline)
                 Text(ByteCountFormatter.string(fromByteCount: Int64(totalSize), countStyle: .file))
@@ -208,41 +239,62 @@ private struct BodyView: View, Equatable {
                     )
                 }
             }
+            .padding([.top, .horizontal], 12)
+
             switch format {
             case nil:
-                Text("No body").foregroundStyle(.secondary)
-            case .image:
-                if let image = NSImage(data: content.data) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 320, maxHeight: 320, alignment: .leading)
-                } else {
-                    Text("Couldn't show this image").foregroundStyle(.secondary)
-                }
-            case .table:
-                KeyValueTable(rows: content.tableRows)
+                Text("No body")
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             case .json, .raw:
                 let fullText = content.text(for: format!) ?? ""
                 let isCut = fullText.count > Self.displayLimit
                 let shownText = isCut ? String(fullText.prefix(Self.displayLimit)) + "\n… (cut for display)" : fullText
-                if isCut {
-                    Text("Showing first \(Self.displayLimit.formatted()) characters — use Copy for the full body.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    if isCut {
+                        Text("Showing first \(Self.displayLimit.formatted()) characters — use Copy for the full body.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    HighlightedCodeView(
+                        source: shownText,
+                        language: format == .json
+                            ? .json
+                            : CodeAppearance.language(contentType: contentType, body: shownText, isJSON: content.isJSON),
+                        theme: CodeAppearance.theme(for: colorScheme)
+                    )
+                    .equatable()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                HighlightedCodeView(
-                    source: shownText,
-                    language: format == .json
-                        ? .json
-                        : CodeAppearance.language(contentType: contentType, body: shownText, isJSON: content.isJSON),
-                    theme: CodeAppearance.theme(for: colorScheme)
-                )
-                .equatable()
-                .frame(minHeight: editorMinHeight, maxHeight: .infinity)
-            case .decoded, .hex:
-                let text = content.text(for: format!) ?? ""
-                Text(text.count > Self.displayLimit ? String(text.prefix(Self.displayLimit)) + "\n… (cut for display)" : text)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
+                .padding([.horizontal, .bottom], 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .image, .table, .decoded, .hex:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        switch format {
+                        case .image:
+                            if let image = NSImage(data: content.data) {
+                                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 320, maxHeight: 320, alignment: .leading)
+                            } else {
+                                Text("Couldn't show this image").foregroundStyle(.secondary)
+                            }
+                        case .table:
+                            KeyValueTable(rows: content.tableRows)
+                        case .decoded, .hex:
+                            let text = content.text(for: format!) ?? ""
+                            Text(text.count > Self.displayLimit ? String(text.prefix(Self.displayLimit)) + "\n… (cut for display)" : text)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        default:
+                            EmptyView()
+                        }
+                    }
+                    .padding([.horizontal, .bottom], 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -251,6 +303,7 @@ private struct BodyView: View, Equatable {
 /// Name/value rows with a filter, for form fields, query parameters and flattened JSON.
 private struct KeyValueTable: View {
     let rows: [KeyValue]
+    var maxNameWidth: CGFloat = 300
     @State private var filter = ""
 
     private var shown: [(offset: Int, element: KeyValue)] {
@@ -265,7 +318,7 @@ private struct KeyValueTable: View {
     /// Wide enough for most names, so values line up, without letting one long name squeeze the values.
     private var nameWidth: CGFloat {
         let longest = rows.map(\.name.count).max() ?? 0
-        return min(max(CGFloat(longest) * 7.5 + 12, 80), 300)
+        return min(max(CGFloat(longest) * 7.5 + 12, 80), maxNameWidth)
     }
 
     var body: some View {
