@@ -2,7 +2,7 @@ import InspectorCore
 import SwiftUI
 
 struct ContentView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         NavigationSplitView {
@@ -19,7 +19,7 @@ struct ContentView: View {
 }
 
 private struct DeviceRow: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     let entry: AppModel.DeviceEntry
     let noun: String
 
@@ -51,10 +51,11 @@ private struct SidebarPin: View {
 }
 
 private struct Sidebar: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
-        List(selection: $model.sidebarSelection) {
+        @Bindable var model = model
+        List(selection: $model.sidebarSelection.deferred()) {
             Section("Traffic") {
                 Label("All Traffic", systemImage: "arrow.left.arrow.right")
                     .badge(model.records.count)
@@ -100,7 +101,7 @@ private struct Sidebar: View {
 }
 
 private struct StatusFooter: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

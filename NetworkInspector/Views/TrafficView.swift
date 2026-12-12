@@ -3,9 +3,10 @@ import InspectorCore
 import SwiftUI
 
 struct TrafficView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             if model.activeRuleCount > 0 {
                 OverridesBanner(count: model.activeRuleCount)
@@ -89,7 +90,7 @@ struct TrafficView: View {
 }
 
 private struct OverridesBanner: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     let count: Int
 
     var body: some View {
@@ -108,10 +109,11 @@ private struct OverridesBanner: View {
 }
 
 private struct TrafficTable: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
-        Table(model.filteredRecords, selection: $model.selectedRecordID) {
+        @Bindable var model = model
+        Table(model.filteredRecords, selection: $model.selectedRecordID.deferred()) {
             TableColumn("Status") { record in
                 StatusBadge(record: record)
             }
@@ -194,7 +196,7 @@ private struct PinGlyph: View {
 }
 
 private struct HostGroupedTable: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @State private var pinnedGroupExpanded = true
 
     var body: some View {
@@ -300,7 +302,13 @@ private struct HostGroupedTable: View {
     }
 
     private func expansion(for baseURL: String) -> Binding<Bool> {
-        Binding(get: { model.isExpanded(baseURL) }, set: { model.setExpanded(baseURL, $0) })
+        Binding(
+            get: { model.isExpanded(baseURL) },
+            set: { expanded in
+                guard model.isExpanded(baseURL) != expanded else { return }
+                Task { @MainActor in model.setExpanded(baseURL, expanded) }
+            }
+        )
     }
 
     /// Selecting a call shows its details; selecting a host or the pinned group opens or closes it.
@@ -308,16 +316,23 @@ private struct HostGroupedTable: View {
         Binding(
             get: { model.selectedRecordID?.uuidString },
             set: { id in
-                guard let id else { model.selectedRecordID = nil; return }
-                if id == TrafficRow.pinnedGroupID {
-                    pinnedGroupExpanded.toggle()
-                } else if id.hasPrefix(TrafficRow.hostPrefix) {
-                    let baseURL = String(id.dropFirst(TrafficRow.hostPrefix.count))
-                    model.setExpanded(baseURL, !model.isExpanded(baseURL))
-                } else if id.hasPrefix(TrafficRow.pinnedCallPrefix) {
-                    model.selectedRecordID = UUID(uuidString: String(id.dropFirst(TrafficRow.pinnedCallPrefix.count)))
-                } else {
-                    model.selectedRecordID = UUID(uuidString: id)
+                Task { @MainActor in
+                    guard let id else {
+                        if model.selectedRecordID != nil { model.selectedRecordID = nil }
+                        return
+                    }
+                    if id == TrafficRow.pinnedGroupID {
+                        pinnedGroupExpanded.toggle()
+                    } else if id.hasPrefix(TrafficRow.hostPrefix) {
+                        let baseURL = String(id.dropFirst(TrafficRow.hostPrefix.count))
+                        model.setExpanded(baseURL, !model.isExpanded(baseURL))
+                    } else if id.hasPrefix(TrafficRow.pinnedCallPrefix) {
+                        let parsed = UUID(uuidString: String(id.dropFirst(TrafficRow.pinnedCallPrefix.count)))
+                        if model.selectedRecordID != parsed { model.selectedRecordID = parsed }
+                    } else {
+                        let parsed = UUID(uuidString: id)
+                        if model.selectedRecordID != parsed { model.selectedRecordID = parsed }
+                    }
                 }
             }
         )
@@ -336,7 +351,7 @@ private struct CountCapsule: View {
 
 /// "Pin Endpoint" / "Unpin Endpoint", used in every list's right-click menu.
 struct PinButton: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     let kind: Pins.Kind
     let id: String
     let noun: String
@@ -376,5 +391,19 @@ struct StatusBadge: View {
         case 400..<500: return .orange
         default: return .red
         }
+    }
+}
+
+extension Binding where Value: Equatable & Sendable {
+    /// Defers writes onto the next main-actor turn so AppKit table/list updates cannot mutate model state mid-layout.
+    @MainActor
+    func deferred() -> Binding<Value> {
+        Binding(
+            get: { wrappedValue },
+            set: { newValue in
+                guard wrappedValue != newValue else { return }
+                Task { @MainActor in wrappedValue = newValue }
+            }
+        )
     }
 }

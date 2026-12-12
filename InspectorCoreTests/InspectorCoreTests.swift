@@ -351,6 +351,63 @@ final class ProxyServerIntegrationTests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Install profile"))
     }
+
+    func testEarlyHintsBeforeFinalResponseDoesNotCrash() async throws {
+        let raw = "HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+        let upstreamPort = try serveOnce(rawResponse: Data(raw.utf8))
+        let (data, response) = try await proxiedSession().data(from: URL(string: "http://127.0.0.1:\(upstreamPort)/hints")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "ok")
+    }
+
+    func testMultipartMixedReplaceMultipleHeadsDoesNotCrash() async throws {
+        let body = "--part\r\nContent-Type: text/plain\r\n\r\none\r\n--part\r\nContent-Type: text/plain\r\n\r\ntwo\r\n--part--\r\n"
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=part\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+        let upstreamPort = try serveOnce(rawResponse: Data(raw.utf8))
+        let (data, response) = try await proxiedSession().data(from: URL(string: "http://127.0.0.1:\(upstreamPort)/stream")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertFalse(data.isEmpty)
+    }
+
+    /// Starts a one-shot loopback HTTP server that replies with `rawResponse` after reading a request.
+    private func serveOnce(rawResponse: Data) throws -> UInt16 {
+        let listenFD = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(listenFD, 0)
+        var yes: Int32 = 1
+        setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFD, $0, length) == 0 && getsockname(listenFD, $0, &length) == 0
+            }
+        }
+        XCTAssertTrue(bound)
+        XCTAssertEqual(Darwin.listen(listenFD, 1), 0)
+        let assignedPort = UInt16(bigEndian: address.sin_port)
+
+        DispatchQueue.global().async {
+            defer { Darwin.close(listenFD) }
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { Darwin.close(clientFD) }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            _ = Darwin.recv(clientFD, &buf, buf.count, 0)
+            rawResponse.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                var sent = 0
+                while sent < rawResponse.count {
+                    let n = Darwin.send(clientFD, base.advanced(by: sent), rawResponse.count - sent, 0)
+                    if n <= 0 { break }
+                    sent += n
+                }
+            }
+        }
+        return assignedPort
+    }
 }
 
 final class BaseURLTests: XCTestCase {
@@ -429,6 +486,42 @@ final class BodyFormatTests: XCTestCase {
     func testBinaryOnlyOffersHex() {
         let content = BodyContent(data: Data([0xff, 0xfe, 0x00, 0x80]), contentType: "application/octet-stream")
         XCTAssertEqual(content.availableFormats, [.hex])
+    }
+
+    func testJSONSyntaxHighlighterHandlesEscapesNumbersLiteralsAndEmojis() {
+        let json = """
+        {
+          "title": "Newly Released 🌟",
+          "quoted": "say \\"hi\\"\\\\",
+          "count": -42.5e+1,
+          "flags": [true, false, null],
+          "nullable": "true"
+        }
+        """
+        let ns = json as NSString
+        let tokens = JSONSyntaxHighlighter.tokenize(json)
+        let extracted = tokens.map { (ns.substring(with: NSRange(location: $0.location, length: $0.length)), $0.kind) }
+
+        XCTAssertEqual(extracted.count, 12)
+        XCTAssertEqual(extracted[0].0, "\"title\""); XCTAssertEqual(extracted[0].1, .key)
+        XCTAssertEqual(extracted[1].0, "\"Newly Released 🌟\""); XCTAssertEqual(extracted[1].1, .string)
+        XCTAssertEqual(extracted[2].0, "\"quoted\""); XCTAssertEqual(extracted[2].1, .key)
+        XCTAssertEqual(extracted[3].0, "\"say \\\"hi\\\"\\\\\""); XCTAssertEqual(extracted[3].1, .string)
+        XCTAssertEqual(extracted[4].0, "\"count\""); XCTAssertEqual(extracted[4].1, .key)
+        XCTAssertEqual(extracted[5].0, "-42.5e+1"); XCTAssertEqual(extracted[5].1, .number)
+        XCTAssertEqual(extracted[6].0, "\"flags\""); XCTAssertEqual(extracted[6].1, .key)
+        XCTAssertEqual(extracted[7].0, "true"); XCTAssertEqual(extracted[7].1, .literal)
+        XCTAssertEqual(extracted[8].0, "false"); XCTAssertEqual(extracted[8].1, .literal)
+        XCTAssertEqual(extracted[9].0, "null"); XCTAssertEqual(extracted[9].1, .literal)
+        XCTAssertEqual(extracted[10].0, "\"nullable\""); XCTAssertEqual(extracted[10].1, .key)
+        XCTAssertEqual(extracted[11].0, "\"true\""); XCTAssertEqual(extracted[11].1, .string)
+    }
+
+    func testJSONSyntaxHighlighterHandlesTruncatedAndNonKeywordIdentifiersSafely() {
+        XCTAssertEqual(JSONSyntaxHighlighter.tokenize("mytrue nullable - cut"), [])
+        let truncated = "\"abc\\"
+        let tokens = JSONSyntaxHighlighter.tokenize(truncated)
+        XCTAssertEqual(tokens, [JSONSyntaxHighlighter.Token(location: 0, length: 5, kind: .string)])
     }
 }
 

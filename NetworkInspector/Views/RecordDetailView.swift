@@ -1,5 +1,4 @@
 import AppKit
-import CodeEditor
 import InspectorCore
 import SwiftUI
 
@@ -103,7 +102,7 @@ struct RecordDetailView: View {
 }
 
 private struct RecordHeaderView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     let record: HTTPRecord
 
     var body: some View {
@@ -179,11 +178,27 @@ private struct QueryParametersView: View {
                 Text("Query Parameters").font(.headline)
                 Text("\(rows.count)").foregroundStyle(.secondary).font(.caption)
                 Spacer()
-                CopyMenu(rows: rows, shownText: rows.map { "\($0.name) = \($0.value)" }.joined(separator: "\n"), rawText: nil)
+                CopyMenu(
+                    hasShownText: true,
+                    hasRawText: false,
+                    hasRows: !rows.isEmpty,
+                    makeShownText: { rows.map { "\($0.name) = \($0.value)" }.joined(separator: "\n") },
+                    makeRawText: { nil },
+                    makeRows: { rows }
+                )
             }
             KeyValueTable(rows: rows, maxNameWidth: 160)
         }
     }
+}
+
+private enum PreparedBodyDisplay: Equatable, Sendable {
+    case empty
+    case image(Data)
+    case fastCode(box: AttributedCodeBox, isCut: Bool)
+    case smallCode(source: String, contentType: String?, isCut: Bool)
+    case table([KeyValue])
+    case plainText(String, isCut: Bool)
 }
 
 private struct BodyView: View, Equatable {
@@ -193,37 +208,116 @@ private struct BodyView: View, Equatable {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("preferredBodyFormat") private var preferredFormat = ""
     @State private var chosenFormat: BodyFormat?
+    @State private var parsedContent: BodyContent?
+    @State private var parsedKey: BodyInputKey?
+    @State private var preparedDisplay: PreparedBodyDisplay?
+    @State private var preparedKey: RenderTaskKey?
 
-    /// Highlight.js runs over the full string; longer bodies are cut for display only (Copy keeps everything).
-    private static let displayLimit = 400_000
+    private struct BodyInputKey: Equatable {
+        let data: Data
+        let contentType: String?
+    }
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    private struct RenderTaskKey: Equatable {
+        let data: Data
+        let contentType: String?
+        let chosenFormat: BodyFormat?
+        let preferredFormat: String
+    }
+
+    /// Payloads up to this byte size parse and render inline to avoid a loading flash on typical requests.
+    private static let syncThreshold = 32_768
+    /// Maximum characters rendered in `NSTextView` (10x previous limit; Copy keeps the entire captured body).
+    nonisolated private static let displayLimit = 4_000_000
+    /// SwiftUI `Text` layout slows down on megabytes of text; `.decoded` / `.hex` cut at 400k chars.
+    nonisolated private static let textDisplayLimit = 400_000
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.data == rhs.data &&
         lhs.contentType == rhs.contentType &&
         lhs.totalSize == rhs.totalSize
     }
 
+    private var currentInputKey: BodyInputKey {
+        BodyInputKey(data: data, contentType: contentType)
+    }
+
+    private var currentTaskKey: RenderTaskKey {
+        RenderTaskKey(
+            data: data,
+            contentType: contentType,
+            chosenFormat: chosenFormat,
+            preferredFormat: preferredFormat
+        )
+    }
+
     /// The format picked for this body, else the last one picked anywhere if it applies, else the best fit.
-    private func selectedFormat(from available: [BodyFormat]) -> BodyFormat? {
+    private static func selectedFormat(
+        from available: [BodyFormat],
+        chosenFormat: BodyFormat?,
+        preferredFormat: String
+    ) -> BodyFormat? {
         if let chosenFormat, available.contains(chosenFormat) { return chosenFormat }
         if let preferred = BodyFormat(rawValue: preferredFormat), available.contains(preferred) { return preferred }
         return available.first
     }
 
+    nonisolated private static func buildDisplay(content: BodyContent, format: BodyFormat?) -> PreparedBodyDisplay {
+        switch format {
+        case nil:
+            return .empty
+        case .image:
+            return .image(content.data)
+        case .table:
+            return .table(content.tableRows)
+        case .decoded, .hex:
+            let full = content.text(for: format!) ?? ""
+            let isCut = full.count > textDisplayLimit
+            let shown = isCut ? String(full.prefix(textDisplayLimit)) + "\n… (cut for display)" : full
+            return .plainText(shown, isCut: isCut)
+        case .json, .raw:
+            let full = content.text(for: format!) ?? ""
+            let isCut = full.count > displayLimit
+            let shown = isCut ? String(full.prefix(displayLimit)) + "\n… (cut for display)" : full
+            let isJSON = format == .json || content.isJSON || looksLikeJSON(contentType: content.contentType, body: shown)
+            if isJSON || shown.count > CodeAppearance.highlightrCharacterLimit {
+                return .fastCode(box: JSONCodeRenderer.render(text: shown, highlightJSON: isJSON), isCut: isCut)
+            }
+            return .smallCode(source: shown, contentType: content.contentType, isCut: isCut)
+        }
+    }
+
+    nonisolated private static func looksLikeJSON(contentType: String?, body: String) -> Bool {
+        if contentType?.lowercased().contains("json") == true { return true }
+        let prefix = body.prefix(64).trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.hasPrefix("{") || prefix.hasPrefix("[")
+    }
+
     var body: some View {
-        let content = BodyContent(data: data, contentType: contentType)
-        let format = selectedFormat(from: content.availableFormats)
+        let syncContent = data.count <= Self.syncThreshold ? BodyContent(data: data, contentType: contentType) : nil
+        let activeContent = syncContent ?? (parsedKey == currentInputKey ? parsedContent : nil)
+        let activeFormat = activeContent.flatMap {
+            Self.selectedFormat(from: $0.availableFormats, chosenFormat: chosenFormat, preferredFormat: preferredFormat)
+        }
+        let activeDisplay: PreparedBodyDisplay? = if let syncContent {
+            Self.buildDisplay(content: syncContent, format: activeFormat)
+        } else if preparedKey == currentTaskKey {
+            preparedDisplay
+        } else {
+            nil
+        }
+
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text("Body").font(.headline)
                 Text(ByteCountFormatter.string(fromByteCount: Int64(totalSize), countStyle: .file))
                     .foregroundStyle(.secondary).font(.caption)
-                if content.availableFormats.count > 1 {
+                if let activeContent, activeContent.availableFormats.count > 1 {
                     Picker("Format", selection: Binding(
-                        get: { format ?? .raw },
+                        get: { activeFormat ?? .raw },
                         set: { chosenFormat = $0; preferredFormat = $0.rawValue }
                     )) {
-                        ForEach(content.availableFormats, id: \.self) { Text($0.rawValue).tag($0) }
+                        ForEach(activeContent.availableFormats, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -231,71 +325,137 @@ private struct BodyView: View, Equatable {
                     .controlSize(.small)
                 }
                 Spacer()
-                if !content.data.isEmpty {
+                if let activeContent, !activeContent.data.isEmpty {
                     CopyMenu(
-                        rows: content.tableRows,
-                        shownText: format.flatMap { content.text(for: $0) },
-                        rawText: content.text
+                        hasShownText: activeFormat != nil && activeFormat != .image,
+                        hasRawText: activeContent.text != nil,
+                        hasRows: activeContent.isJSON || activeContent.formFields != nil,
+                        makeShownText: { activeFormat.flatMap { activeContent.text(for: $0) } },
+                        makeRawText: { activeContent.text },
+                        makeRows: { activeContent.tableRows }
                     )
                 }
             }
             .padding([.top, .horizontal], 12)
 
-            switch format {
-            case nil:
+            if data.isEmpty {
                 Text("No body")
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            case .json, .raw:
-                let fullText = content.text(for: format!) ?? ""
-                let isCut = fullText.count > Self.displayLimit
-                let shownText = isCut ? String(fullText.prefix(Self.displayLimit)) + "\n… (cut for display)" : fullText
-                VStack(alignment: .leading, spacing: 6) {
-                    if isCut {
-                        Text("Showing first \(Self.displayLimit.formatted()) characters — use Copy for the full body.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    HighlightedCodeView(
-                        source: shownText,
-                        language: format == .json
-                            ? .json
-                            : CodeAppearance.language(contentType: contentType, body: shownText, isJSON: content.isJSON),
-                        theme: CodeAppearance.theme(for: colorScheme)
-                    )
+            } else if let activeDisplay {
+                displayView(activeDisplay)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Formatting \(ByteCountFormatter.string(fromByteCount: Int64(totalSize), countStyle: .file))…")
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .task(id: currentTaskKey) {
+            guard data.count > Self.syncThreshold else { return }
+            let inputKey = currentInputKey
+            let taskKey = currentTaskKey
+
+            let content: BodyContent
+            if parsedKey == inputKey, let cached = parsedContent {
+                content = cached
+            } else {
+                let rawData = data
+                let rawType = contentType
+                content = await Task.detached(priority: .userInitiated) {
+                    BodyContent(data: rawData, contentType: rawType)
+                }.value
+                guard !Task.isCancelled else { return }
+                parsedContent = content
+                parsedKey = inputKey
+            }
+
+            let format = Self.selectedFormat(
+                from: content.availableFormats,
+                chosenFormat: chosenFormat,
+                preferredFormat: preferredFormat
+            )
+            let display = await Task.detached(priority: .userInitiated) {
+                Self.buildDisplay(content: content, format: format)
+            }.value
+            guard !Task.isCancelled else { return }
+            preparedDisplay = display
+            preparedKey = taskKey
+        }
+    }
+
+    @ViewBuilder
+    private func displayView(_ display: PreparedBodyDisplay) -> some View {
+        switch display {
+        case .empty:
+            Text("No body")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        case .fastCode(let box, let isCut):
+            VStack(alignment: .leading, spacing: 6) {
+                if isCut {
+                    Text("Showing first \(Self.displayLimit.formatted()) characters — use Copy for the full body.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                FramedCodeTextView(content: box)
                     .equatable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding([.horizontal, .bottom], 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .smallCode(let source, let bodyType, let isCut):
+            VStack(alignment: .leading, spacing: 6) {
+                if isCut {
+                    Text("Showing first \(Self.displayLimit.formatted()) characters — use Copy for the full body.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .padding([.horizontal, .bottom], 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .image, .table, .decoded, .hex:
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        switch format {
-                        case .image:
-                            if let image = NSImage(data: content.data) {
-                                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 320, maxHeight: 320, alignment: .leading)
-                            } else {
-                                Text("Couldn't show this image").foregroundStyle(.secondary)
-                            }
-                        case .table:
-                            KeyValueTable(rows: content.tableRows)
-                        case .decoded, .hex:
-                            let text = content.text(for: format!) ?? ""
-                            Text(text.count > Self.displayLimit ? String(text.prefix(Self.displayLimit)) + "\n… (cut for display)" : text)
-                                .font(.system(.callout, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        default:
-                            EmptyView()
-                        }
-                    }
-                    .padding([.horizontal, .bottom], 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                HighlightedCodeView(
+                    source: source,
+                    language: CodeAppearance.language(contentType: bodyType, body: source, isJSON: false),
+                    theme: CodeAppearance.theme(for: colorScheme)
+                )
+                .equatable()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .padding([.horizontal, .bottom], 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .image, .table, .plainText:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    switch display {
+                    case .image(let imageData):
+                        if let image = NSImage(data: imageData) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 320, maxHeight: 320, alignment: .leading)
+                        } else {
+                            Text("Couldn't show this image").foregroundStyle(.secondary)
+                        }
+                    case .table(let rows):
+                        KeyValueTable(rows: rows)
+                    case .plainText(let text, let isCut):
+                        if isCut {
+                            Text("Showing first \(Self.textDisplayLimit.formatted()) characters — use Copy for the full body.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(text)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    default:
+                        EmptyView()
+                    }
+                }
+                .padding([.horizontal, .bottom], 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -306,31 +466,51 @@ private struct KeyValueTable: View {
     var maxNameWidth: CGFloat = 300
     @State private var filter = ""
 
-    private var shown: [(offset: Int, element: KeyValue)] {
-        let all = Array(rows.enumerated())
+    private static let displayRowLimit = 3_000
+
+    private var filtered: (rows: [(offset: Int, element: KeyValue)], totalMatches: Int) {
         let query = filter.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return all }
-        return all.filter {
-            $0.element.name.localizedCaseInsensitiveContains(query) || $0.element.value.localizedCaseInsensitiveContains(query)
+        if query.isEmpty {
+            return (Array(rows.prefix(Self.displayRowLimit).enumerated()), rows.count)
         }
+        var matches: [(offset: Int, element: KeyValue)] = []
+        var total = 0
+        for (index, row) in rows.enumerated() {
+            if row.name.localizedCaseInsensitiveContains(query) || row.value.localizedCaseInsensitiveContains(query) {
+                total += 1
+                if matches.count < Self.displayRowLimit {
+                    matches.append((index, row))
+                }
+            }
+        }
+        return (matches, total)
     }
 
     /// Wide enough for most names, so values line up, without letting one long name squeeze the values.
     private var nameWidth: CGFloat {
-        let longest = rows.map(\.name.count).max() ?? 0
+        var longest = 0
+        for row in rows.prefix(2_000) {
+            longest = max(longest, row.name.count)
+        }
         return min(max(CGFloat(longest) * 7.5 + 12, 80), maxNameWidth)
     }
 
     var body: some View {
+        let result = filtered
         VStack(alignment: .leading, spacing: 4) {
             if rows.count > 8 {
-                TextField("Filter \(rows.count) fields", text: $filter)
+                TextField("Filter \(rows.count.formatted()) fields", text: $filter)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 280)
                     .controlSize(.small)
             }
+            if result.totalMatches > Self.displayRowLimit {
+                Text("Showing first \(Self.displayRowLimit.formatted()) of \(result.totalMatches.formatted()) fields — filter to narrow or use Copy.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(shown, id: \.offset) { index, row in
+                ForEach(result.rows, id: \.offset) { index, row in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(row.name.isEmpty ? "(empty)" : row.name)
                             .foregroundStyle(.secondary)
@@ -353,7 +533,7 @@ private struct KeyValueTable: View {
                     }
                 }
             }
-            if shown.isEmpty {
+            if result.rows.isEmpty {
                 Text("No fields match “\(filter)”").foregroundStyle(.secondary).font(.callout)
             }
         }
@@ -361,18 +541,31 @@ private struct KeyValueTable: View {
 }
 
 private struct CopyMenu: View {
-    let rows: [KeyValue]
-    let shownText: String?
-    let rawText: String?
+    let hasShownText: Bool
+    let hasRawText: Bool
+    let hasRows: Bool
+    let makeShownText: () -> String?
+    let makeRawText: () -> String?
+    let makeRows: () -> [KeyValue]
 
     var body: some View {
         Menu("Copy") {
-            if let shownText { Button("Copy as Shown") { Clipboard.copy(shownText) } }
-            if let rawText { Button("Copy Raw") { Clipboard.copy(rawText) } }
-            if !rows.isEmpty {
-                Button("Copy as JSON") { Clipboard.copy(KeyValue.jsonObjectString(rows) ?? "") }
+            if hasShownText {
+                Button("Copy as Shown") {
+                    if let text = makeShownText() { Clipboard.copy(text) }
+                }
+            }
+            if hasRawText {
+                Button("Copy Raw") {
+                    if let text = makeRawText() { Clipboard.copy(text) }
+                }
+            }
+            if hasRows {
+                Button("Copy as JSON") {
+                    Clipboard.copy(KeyValue.jsonObjectString(makeRows()) ?? "")
+                }
                 Button("Copy as Table (tab-separated)") {
-                    Clipboard.copy(rows.map { "\($0.name)\t\($0.value)" }.joined(separator: "\n"))
+                    Clipboard.copy(makeRows().map { "\($0.name)\t\($0.value)" }.joined(separator: "\n"))
                 }
             }
         }
@@ -380,7 +573,6 @@ private struct CopyMenu: View {
         .fixedSize()
         .controlSize(.small)
     }
-
 }
 
 enum Clipboard {

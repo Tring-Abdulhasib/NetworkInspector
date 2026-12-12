@@ -1,12 +1,13 @@
 import AppKit
-import Combine
 import Foundation
 import InspectorCore
+import Observation
 import UniformTypeIdentifiers
 
 /// Everything the window shows, and the bridge between the UI and the proxy.
 @MainActor
-final class AppModel: ObservableObject {
+@Observable
+final class AppModel {
 
     static let shared = AppModel()
 
@@ -46,74 +47,74 @@ final class AppModel: ObservableObject {
         return directory
     }()
 
-    private static let maxRecords = 5000
-    private let defaults = UserDefaults.standard
+    @ObservationIgnored private static let maxRecords = 5000
+    @ObservationIgnored private let defaults = UserDefaults.standard
 
     let certificateAuthority: CertificateAuthority
     let overrideStore: OverrideStore
-    private(set) var server: ProxyServer!
-    private let simulatorManager: SimulatorManager
-    private let systemProxy: SystemProxy
-    private let eventBuffer = EventBuffer()
-    private let profileSnapshot = ProfileSnapshot()
-    private var timers: [Timer] = []
+    @ObservationIgnored private(set) var server: ProxyServer!
+    @ObservationIgnored private let simulatorManager: SimulatorManager
+    @ObservationIgnored private let systemProxy: SystemProxy
+    @ObservationIgnored private let eventBuffer = EventBuffer()
+    @ObservationIgnored private let profileSnapshot = ProfileSnapshot()
+    @ObservationIgnored private var timers: [Timer] = []
 
     // MARK: Traffic
 
-    @Published private(set) var records: [HTTPRecord] = []
-    private var recordIndex: [UUID: Int] = [:]
-    @Published var selectedRecordID: UUID?
-    @Published var sidebarSelection: SidebarItem? = .allTraffic
-    @Published var searchText = ""
-    @Published var hideNoise: Bool { didSet { defaults.set(hideNoise, forKey: "hideNoise") } }
-    @Published var isRecording = true
+    private(set) var records: [HTTPRecord] = []
+    @ObservationIgnored private var recordIndex: [UUID: Int] = [:]
+    var selectedRecordID: UUID?
+    var sidebarSelection: SidebarItem? = .allTraffic
+    var searchText = ""
+    var hideNoise: Bool { didSet { defaults.set(hideNoise, forKey: "hideNoise") } }
+    var isRecording = true
     /// Pinned devices, apps, hosts, endpoints and rules, kept at the top of their lists. Saved between launches.
-    @Published private(set) var pins: Pins { didSet { pins.save(to: defaults) } }
+    private(set) var pins: Pins { didSet { pins.save(to: defaults) } }
     /// Show only calls to pinned hosts and endpoints.
-    @Published var showPinnedOnly = false
-    @Published var trafficLayout: TrafficLayout { didSet { defaults.set(trafficLayout.rawValue, forKey: "trafficLayout") } }
+    var showPinnedOnly = false
+    var trafficLayout: TrafficLayout { didSet { defaults.set(trafficLayout.rawValue, forKey: "trafficLayout") } }
     /// Base URLs whose calls are shown in the By Host layout.
-    @Published var expandedHosts: Set<String> = []
+    var expandedHosts: Set<String> = []
 
     // MARK: Overrides
 
-    @Published var rules: [OverrideRule] { didSet { overrideStore.rules = rules } }
-    @Published var selectedRuleID: UUID?
+    var rules: [OverrideRule] { didSet { overrideStore.rules = rules } }
+    var selectedRuleID: UUID?
 
     // MARK: Setup
 
-    @Published var port: Int
-    @Published private(set) var proxyError: String?
-    @Published private(set) var isCapturingMac = false
-    @Published private(set) var macError: String?
-    @Published private(set) var isMacTrusted = false
-    @Published var autoSetupSimulators: Bool { didSet { defaults.set(autoSetupSimulators, forKey: "autoSetupSimulators") } }
-    @Published private(set) var simulators: [SimulatorManager.Simulator] = [] {
+    var port: Int
+    private(set) var proxyError: String?
+    private(set) var isCapturingMac = false
+    private(set) var macError: String?
+    private(set) var isMacTrusted = false
+    var autoSetupSimulators: Bool { didSet { defaults.set(autoSetupSimulators, forKey: "autoSetupSimulators") } }
+    private(set) var simulators: [SimulatorManager.Simulator] = [] {
         didSet { for simulator in simulators { knownSimulators[simulator.udid] = simulator } }
     }
     /// Every simulator seen in traffic or booted, by device ID, for naming the Simulators list.
-    @Published private(set) var knownSimulators: [String: SimulatorManager.Simulator] = [:]
+    private(set) var knownSimulators: [String: SimulatorManager.Simulator] = [:]
     /// The most informative device type and OS seen in each remote device's User-Agents, by address.
-    @Published private(set) var deviceDescriptors: [String: DeviceDescriptor] = [:]
-    private var isLookingUpSimulators = false
-    @Published private(set) var macIPAddress: String?
-    @Published var includeWiFi: Bool { didSet { defaults.set(includeWiFi, forKey: "includeWiFi"); updateProfile() } }
-    @Published var wifiName: String {
+    private(set) var deviceDescriptors: [String: DeviceDescriptor] = [:]
+    @ObservationIgnored private var isLookingUpSimulators = false
+    private(set) var macIPAddress: String?
+    var includeWiFi: Bool { didSet { defaults.set(includeWiFi, forKey: "includeWiFi"); updateProfile() } }
+    var wifiName: String {
         didSet {
             defaults.set(wifiName, forKey: "wifiName")
             updateProfile()
         }
     }
-    @Published var wifiPassword: String = "" { didSet { updateProfile() } }
-    @Published var useBonjourName: Bool { didSet { defaults.set(useBonjourName, forKey: "useBonjourName"); updateProfile() } }
-    @Published var excludedHostsText: String {
+    var wifiPassword: String { didSet { updateProfile() } }
+    var useBonjourName: Bool { didSet { defaults.set(useBonjourName, forKey: "useBonjourName"); updateProfile() } }
+    var excludedHostsText: String {
         didSet {
             defaults.set(excludedHostsText, forKey: "excludedHosts")
             server.setExcludedHosts(excludedHostsText.components(separatedBy: .newlines))
         }
     }
-    @Published private(set) var pinnedHosts: [String] = []
-    @Published private(set) var lastProfileDownloadHost: String?
+    private(set) var pinnedHosts: [String] = []
+    private(set) var lastProfileDownloadHost: String?
 
     private init() {
         defaults.register(defaults: [

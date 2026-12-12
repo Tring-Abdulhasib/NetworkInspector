@@ -4,25 +4,27 @@ import InspectorCore
 import SwiftUI
 
 struct SetupView: View {
-    @EnvironmentObject private var model: AppModel
-    @State private var portText = ""
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         Form {
-            devicesSection
-            macSection
-            simulatorsSection
-            proxySection
-            decryptionSection
+            DevicesSection(model: model)
+            MacSection(model: model)
+            SimulatorsSection(model: model)
+            ProxySection(model: model)
+            DecryptionSection(model: model)
         }
         .formStyle(.grouped)
         .navigationTitle("Setup")
-        .onAppear { portText = String(model.port) }
     }
+}
 
-    // MARK: - iPhone & Apple TV
+// MARK: - iPhone & Apple TV
 
-    private var devicesSection: some View {
+private struct DevicesSection: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         Section {
             Toggle("Include the Wi-Fi network in the profile", isOn: $model.includeWiFi)
             if model.includeWiFi {
@@ -96,10 +98,14 @@ struct SetupView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
+}
 
-    // MARK: - This Mac
+// MARK: - This Mac
 
-    private var macSection: some View {
+private struct MacSection: View {
+    let model: AppModel
+
+    var body: some View {
         Section {
             Toggle("Capture this Mac's traffic", isOn: Binding(
                 get: { model.isCapturingMac },
@@ -124,10 +130,14 @@ struct SetupView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
+}
 
-    // MARK: - Simulators
+// MARK: - Simulators
 
-    private var simulatorsSection: some View {
+private struct SimulatorsSection: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         Section {
             Toggle("Install the certificate in booted simulators automatically", isOn: $model.autoSetupSimulators)
             if model.simulators.isEmpty {
@@ -160,10 +170,15 @@ struct SetupView: View {
             }
         }
     }
+}
 
-    // MARK: - Proxy
+// MARK: - Proxy
 
-    private var proxySection: some View {
+private struct ProxySection: View {
+    let model: AppModel
+    @State private var portText = ""
+
+    var body: some View {
         Section("Proxy") {
             HStack {
                 Text("Port")
@@ -185,11 +200,16 @@ struct SetupView: View {
                 }
             }
         }
+        .onAppear { portText = String(model.port) }
     }
+}
 
-    // MARK: - Decryption
+// MARK: - Decryption
 
-    private var decryptionSection: some View {
+private struct DecryptionSection: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         Section {
             VStack(alignment: .leading) {
                 Text("Never decrypt these hosts (one per line; subdomains included)")

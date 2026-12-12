@@ -218,3 +218,147 @@ public enum HexDump {
         return lines.joined(separator: "\n")
     }
 }
+
+/// Fast single-pass UTF-8 JSON tokenizer producing UTF-16 ranges (`NSRange`-compatible) for syntax coloring.
+public enum JSONSyntaxHighlighter {
+    public enum TokenKind: Sendable, Equatable {
+        case key
+        case string
+        case number
+        case literal
+    }
+
+    public struct Token: Sendable, Equatable {
+        public let location: Int
+        public let length: Int
+        public let kind: TokenKind
+
+        public init(location: Int, length: Int, kind: TokenKind) {
+            self.location = location
+            self.length = length
+            self.kind = kind
+        }
+    }
+
+    /// Collects all syntax tokens in `text`. Useful for tests or callers needing random-access spans.
+    public static func tokenize(_ text: String) -> [Token] {
+        var tokens: [Token] = []
+        forEachToken(in: text) { location, length, kind in
+            tokens.append(Token(location: location, length: length, kind: kind))
+        }
+        return tokens
+    }
+
+    /// Visits every JSON syntax token in `text`, yielding `(utf16Location, utf16Length, kind)`.
+    public static func forEachToken(in text: String, _ body: (Int, Int, TokenKind) -> Void) {
+        let didUseContiguous = text.utf8.withContiguousStorageIfAvailable { buffer in
+            scan(buffer, body)
+        } != nil
+        if !didUseContiguous {
+            let bytes = Array(text.utf8)
+            bytes.withUnsafeBufferPointer { buffer in
+                scan(buffer, body)
+            }
+        }
+    }
+
+    private static func scan(_ bytes: UnsafeBufferPointer<UInt8>, _ body: (Int, Int, TokenKind) -> Void) {
+        let count = bytes.count
+        var index = 0
+        var utf16Offset = 0
+
+        while index < count {
+            let byte = bytes[index]
+            if byte == 0x22 { // '"'
+                let startU16 = utf16Offset
+                index += 1
+                utf16Offset += 1
+                while index < count {
+                    let current = bytes[index]
+                    index += 1
+                    utf16Offset += utf16Increment(for: current)
+                    if current == 0x5C { // '\'
+                        if index < count {
+                            utf16Offset += utf16Increment(for: bytes[index])
+                            index += 1
+                        }
+                        continue
+                    }
+                    if current == 0x22 {
+                        break
+                    }
+                }
+                var lookahead = index
+                while lookahead < count {
+                    let ws = bytes[lookahead]
+                    if ws == 0x20 || ws == 0x09 || ws == 0x0A || ws == 0x0D {
+                        lookahead += 1
+                    } else {
+                        break
+                    }
+                }
+                let isKey = lookahead < count && bytes[lookahead] == 0x3A // ':'
+                body(startU16, utf16Offset - startU16, isKey ? .key : .string)
+            } else if (byte >= 0x30 && byte <= 0x39)
+                        || (byte == 0x2D && index + 1 < count && bytes[index + 1] >= 0x30 && bytes[index + 1] <= 0x39) {
+                let startU16 = utf16Offset
+                index += 1
+                utf16Offset += 1
+                while index < count {
+                    let c = bytes[index]
+                    if (c >= 0x30 && c <= 0x39) || c == 0x2E || c == 0x65 || c == 0x45 || c == 0x2B || c == 0x2D {
+                        index += 1
+                        utf16Offset += 1
+                    } else {
+                        break
+                    }
+                }
+                body(startU16, utf16Offset - startU16, .number)
+            } else if let keywordLength = matchLiteral(in: bytes, at: index) {
+                body(utf16Offset, keywordLength, .literal)
+                index += keywordLength
+                utf16Offset += keywordLength
+            } else {
+                index += 1
+                utf16Offset += utf16Increment(for: byte)
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func utf16Increment(for byte: UInt8) -> Int {
+        if byte < 0x80 { return 1 }
+        if (byte & 0xC0) == 0x80 { return 0 }
+        return byte >= 0xF0 ? 2 : 1
+    }
+
+    @inline(__always)
+    private static func isIdentifierByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x30 && byte <= 0x39) || byte == 0x5F
+    }
+
+    private static func matchLiteral(in bytes: UnsafeBufferPointer<UInt8>, at index: Int) -> Int? {
+        let count = bytes.count
+        guard index == 0 || !isIdentifierByte(bytes[index - 1]) else { return nil }
+        let byte = bytes[index]
+        let length: Int
+        let matches: Bool
+        switch byte {
+        case 0x74 where index + 4 <= count: // "true"
+            length = 4
+            matches = bytes[index + 1] == 0x72 && bytes[index + 2] == 0x75 && bytes[index + 3] == 0x65
+        case 0x66 where index + 5 <= count: // "false"
+            length = 5
+            matches = bytes[index + 1] == 0x61 && bytes[index + 2] == 0x6C && bytes[index + 3] == 0x73 && bytes[index + 4] == 0x65
+        case 0x6E where index + 4 <= count: // "null"
+            length = 4
+            matches = bytes[index + 1] == 0x75 && bytes[index + 2] == 0x6C && bytes[index + 3] == 0x6C
+        default:
+            return nil
+        }
+        guard matches else { return nil }
+        let end = index + length
+        guard end == count || !isIdentifierByte(bytes[end]) else { return nil }
+        return length
+    }
+}

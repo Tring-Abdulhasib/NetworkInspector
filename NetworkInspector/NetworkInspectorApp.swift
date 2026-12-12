@@ -4,12 +4,12 @@ import SwiftUI
 @main
 struct NetworkInspectorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @ObservedObject private var model = AppModel.shared
+    @State private var model = AppModel.shared
 
     var body: some Scene {
         Window("Network Inspector", id: "main") {
             ContentView()
-                .environmentObject(model)
+                .environment(model)
                 .frame(minWidth: 1080, minHeight: 640)
         }
         .commands {

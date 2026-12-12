@@ -188,6 +188,9 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         var keepAlive: Bool
         let isHead: Bool
         var headSent = false
+        var ended = false
+        var multipartBoundary: String?
+        var startedMultipartPart = false
 
         init(record: HTTPRecord, startedAt: Date, version: HTTPVersion, keepAlive: Bool, isHead: Bool) {
             self.record = record
@@ -199,6 +202,20 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     private func streamHead(context: ChannelHandlerContext, exchange: Exchange, status: Int, headers: [HeaderField]) {
+        guard !exchange.ended else { return }
+        // Informational 1xx responses precede the final head; skipping them avoids sending an
+        // early head before URLSession delivers the final status (or ending without a final head).
+        guard !(100..<200).contains(status) else { return }
+        // URLSession can call didReceive response: more than once on a single task (for example,
+        // multipart/x-mixed-replace). Only one response head may be written per HTTP exchange.
+        if exchange.headSent {
+            if let boundary = exchange.multipartBoundary {
+                streamMultipartPartHead(context: context, exchange: exchange, boundary: boundary, headers: headers)
+            }
+            return
+        }
+
+        let boundary = Self.multipartMixedReplaceBoundary(in: headers)
         exchange.record.statusCode = status
         exchange.record.responseHeaders = headers
         server.emit(.updated(exchange.record))
@@ -217,7 +234,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         if exchange.isHead {
             // No body follows; keep the advertised length so the client is not left waiting.
             httpHeaders.replaceOrAdd(name: "Content-Length", value: contentLength ?? "0")
-        } else if let contentLength, !wasCompressed {
+        } else if let contentLength, !wasCompressed, boundary == nil {
             // URLSession hands back decompressed bytes, so the server's length only holds if it sent plain bytes.
             httpHeaders.replaceOrAdd(name: "Content-Length", value: contentLength)
         } else if exchange.version.minor == 0 {
@@ -230,19 +247,38 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         let responseHead = HTTPResponseHead(version: exchange.version, status: HTTPResponseStatus(statusCode: status), headers: httpHeaders)
         context.writeAndFlush(wrapOutboundOut(.head(responseHead)), promise: nil)
         exchange.headSent = true
+        exchange.multipartBoundary = boundary
+    }
+
+    private func streamMultipartPartHead(context: ChannelHandlerContext, exchange: Exchange, boundary: String, headers: [HeaderField]) {
+        guard !exchange.isHead else { return }
+        var framing = exchange.startedMultipartPart ? "\r\n--\(boundary)\r\n" : "--\(boundary)\r\n"
+        for header in headers where !Self.excludedResponseHeaders.contains(header.name.lowercased()) {
+            framing += "\(header.name): \(header.value)\r\n"
+        }
+        framing += "\r\n"
+        exchange.startedMultipartPart = true
+        streamBody(context: context, exchange: exchange, data: Data(framing.utf8))
     }
 
     private func streamBody(context: ChannelHandlerContext, exchange: Exchange, data: Data) {
-        exchange.record.responseSize += data.count
-        let room = server.bodyCaptureLimit - exchange.record.responseBody.count
-        if room > 0 { exchange.record.responseBody.append(data.prefix(room)) }
+        guard !exchange.ended else { return }
+        recordResponseChunk(data, exchange: exchange)
         guard exchange.headSent, !exchange.isHead, context.channel.isActive else { return }
         var buffer = context.channel.allocator.buffer(capacity: data.count)
         buffer.writeBytes(data)
         context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
     }
 
+    private func recordResponseChunk(_ data: Data, exchange: Exchange) {
+        exchange.record.responseSize += data.count
+        let room = server.bodyCaptureLimit - exchange.record.responseBody.count
+        if room > 0 { exchange.record.responseBody.append(data.prefix(room)) }
+    }
+
     private func streamEnd(context: ChannelHandlerContext, exchange: Exchange, error: Error?) {
+        guard !exchange.ended else { return }
+        exchange.ended = true
         activeTask = nil
         exchange.record.duration = Date().timeIntervalSince(exchange.startedAt)
 
@@ -263,9 +299,22 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
             return
         }
 
+        if let boundary = exchange.multipartBoundary, exchange.startedMultipartPart, !exchange.isHead, context.channel.isActive {
+            let closing = Data("\r\n--\(boundary)--\r\n".utf8)
+            recordResponseChunk(closing, exchange: exchange)
+            var buffer = context.channel.allocator.buffer(capacity: closing.count)
+            buffer.writeBytes(closing)
+            context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
+        }
+
         exchange.record.state = .completed
         server.emit(.updated(exchange.record))
-        guard exchange.headSent, context.channel.isActive else { return }
+        guard context.channel.isActive else { return }
+        guard exchange.headSent else {
+            // Never leave HTTPServerPipelineHandler waiting in responseEndPending if upstream sent no head.
+            context.close(promise: nil)
+            return
+        }
         let channel = context.channel
         let keepAlive = exchange.keepAlive
         context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
@@ -427,6 +476,28 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     // MARK: - Helpers
+
+    private static func multipartMixedReplaceBoundary(in headers: [HeaderField]) -> String? {
+        guard let contentType = headers.first(where: { $0.name.lowercased() == "content-type" })?.value else {
+            return nil
+        }
+        let parts = contentType.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let mediaType = parts.first, mediaType.lowercased() == "multipart/x-mixed-replace" else {
+            return nil
+        }
+        for param in parts.dropFirst() {
+            let pair = param.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2, pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "boundary" else {
+                continue
+            }
+            var boundary = pair[1].trimmingCharacters(in: .whitespaces)
+            if boundary.hasPrefix("\""), boundary.hasSuffix("\""), boundary.count >= 2 {
+                boundary = String(boundary.dropFirst().dropLast())
+            }
+            return boundary.isEmpty ? nil : boundary
+        }
+        return nil
+    }
 
     private func clientAddress(_ context: ChannelHandlerContext) -> String {
         context.channel.remoteAddress?.ipAddress ?? "unknown"

@@ -3,11 +3,12 @@ import InspectorCore
 import SwiftUI
 
 struct OverridesView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         HStack(spacing: 0) {
-            List(selection: $model.selectedRuleID) {
+            List(selection: $model.selectedRuleID.deferred()) {
                 ForEach(model.orderedRuleIDs, id: \.self) { id in
                     if let index = model.rules.firstIndex(where: { $0.id == id }) {
                         let rule = model.rules[index]
@@ -142,17 +143,26 @@ private struct RuleEditor: View {
                             Spacer()
                             Button("Format JSON") { formatBody() }
                         }
-                        let contentType = rule.headers.first { $0.name.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
-                        CodeEditor(
-                            source: $rule.body,
-                            language: CodeAppearance.language(contentType: contentType, body: rule.body),
-                            theme: CodeAppearance.theme(for: colorScheme),
-                            fontSize: .constant(12),
-                            flags: [.selectable, .editable, .smartIndent]
-                        )
-                        .frame(minHeight: 240)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
+                        if rule.body.count > CodeAppearance.highlightrCharacterLimit {
+                            Text("Syntax highlighting paused above \(CodeAppearance.highlightrCharacterLimit.formatted()) characters to keep editing fast.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextEditor(text: $rule.body)
+                                .font(.system(.callout, design: .monospaced))
+                                .frame(minHeight: 240)
+                        } else {
+                            let contentType = rule.headers.first { $0.name.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+                            CodeEditor(
+                                source: $rule.body,
+                                language: CodeAppearance.language(contentType: contentType, body: rule.body),
+                                theme: CodeAppearance.theme(for: colorScheme),
+                                fontSize: .constant(12),
+                                flags: [.selectable, .editable, .smartIndent]
+                            )
+                            .frame(minHeight: 240)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
+                        }
                     }
                 }
             }
