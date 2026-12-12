@@ -6,14 +6,18 @@ and it can answer calls with local data. Nothing is added to the apps being insp
 
 ## Run it
 
-```bash
-swift run NetworkInspector
-```
+Open `NetworkInspector.xcodeproj` in Xcode and press **Run (`⌘R`)** (or **Test (`⌘U`)**).
 
-Or build an app bundle:
+Or build an app bundle from the command line:
 
 ```bash
 Scripts/build-app.sh && open build/NetworkInspector.app
+```
+
+Or run the test suite from the command line:
+
+```bash
+xcodebuild -project NetworkInspector.xcodeproj -scheme NetworkInspector test
 ```
 
 The proxy listens on port 9090 on every network interface. Closing the window quits the app.
@@ -51,10 +55,11 @@ Turning on certificate trust on the device is the one step Apple does not let an
 
 ## Layout
 
-- `Sources/InspectorCore`: the proxy (SwiftNIO), certificate authority (swift-certificates), profile builder,
+- `NetworkInspector.xcodeproj`: the macOS Xcode project (`NetworkInspector` app, `InspectorCore` static library, `InspectorCoreTests` test bundle).
+- `InspectorCore`: the proxy (SwiftNIO), certificate authority (swift-certificates), profile builder,
   override rules, simulator setup and Mac proxy control. It has no UI.
-- `Sources/NetworkInspector`: the SwiftUI app.
-- `Tests/InspectorCoreTests`: unit tests, plus integration tests that run the real proxy offline.
+- `NetworkInspector`: the SwiftUI app, Asset Catalog, `Info.plist`, and entitlements.
+- `InspectorCoreTests`: unit tests, plus integration tests that run the real proxy offline.
 
 ## Known limits (v0.1)
 

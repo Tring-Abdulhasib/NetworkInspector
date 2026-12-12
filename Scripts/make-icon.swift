@@ -1,6 +1,6 @@
 // Draws the Network Inspector app icon: a police cap in black, white and red on a macOS rounded square.
 // Usage: swift Scripts/make-icon.swift <output.png> [size]
-// Scripts/build-icon.sh turns the 1024 px render into Assets/AppIcon.icns.
+// Scripts/build-icon.sh renders all macOS sizes into NetworkInspector/Assets.xcassets/AppIcon.appiconset.
 import AppKit
 
 let arguments = CommandLine.arguments
