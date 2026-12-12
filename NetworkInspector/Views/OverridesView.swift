@@ -1,3 +1,4 @@
+import CodeEditor
 import InspectorCore
 import SwiftUI
 
@@ -84,6 +85,7 @@ struct OverridesView: View {
 
 private struct RuleEditor: View {
     @Binding var rule: OverrideRule
+    @Environment(\.colorScheme) private var colorScheme
     private static let methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
     var body: some View {
@@ -140,9 +142,17 @@ private struct RuleEditor: View {
                             Spacer()
                             Button("Format JSON") { formatBody() }
                         }
-                        TextEditor(text: $rule.body)
-                            .font(.system(.callout, design: .monospaced))
-                            .frame(minHeight: 220)
+                        let contentType = rule.headers.first { $0.name.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+                        CodeEditor(
+                            source: $rule.body,
+                            language: CodeAppearance.language(contentType: contentType, body: rule.body),
+                            theme: CodeAppearance.theme(for: colorScheme),
+                            fontSize: .constant(12),
+                            flags: [.selectable, .editable, .smartIndent]
+                        )
+                        .frame(minHeight: 240)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
                     }
                 }
             }

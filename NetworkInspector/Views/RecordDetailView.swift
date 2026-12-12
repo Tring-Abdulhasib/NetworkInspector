@@ -1,9 +1,9 @@
 import AppKit
+import CodeEditor
 import InspectorCore
 import SwiftUI
 
 struct RecordDetailView: View {
-    @EnvironmentObject private var model: AppModel
     let record: HTTPRecord
     @State private var tab: Tab = .response
 
@@ -14,7 +14,7 @@ struct RecordDetailView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            RecordHeaderView(record: record)
             Divider()
             Picker("", selection: $tab) {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -23,32 +23,61 @@ struct RecordDetailView: View {
             .labelsHidden()
             .frame(maxWidth: 260)
             .padding(8)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch tab {
-                    case .request:
-                        let query = FormEncoding.queryParameters(of: record.url)
-                        if !query.isEmpty {
-                            QueryParametersView(rows: query)
-                        }
-                        HeadersView(headers: record.requestHeaders)
-                        BodyView(data: record.requestBody, contentType: record.requestContentType, totalSize: record.requestBody.count)
-                    case .response:
-                        if record.state == .completed {
-                            HeadersView(headers: record.responseHeaders)
-                            BodyView(data: record.responseBody, contentType: record.responseContentType, totalSize: record.responseSize)
-                        } else {
-                            Text(stateMessage).foregroundStyle(.secondary)
+            GeometryReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        let editorMinHeight = max(320, proxy.size.height - 160)
+                        switch tab {
+                        case .request:
+                            let query = FormEncoding.queryParameters(of: record.url)
+                            if !query.isEmpty {
+                                QueryParametersView(rows: query)
+                            }
+                            HeadersView(headers: record.requestHeaders)
+                            BodyView(
+                                data: record.requestBody,
+                                contentType: record.requestContentType,
+                                totalSize: record.requestBody.count,
+                                editorMinHeight: editorMinHeight
+                            )
+                            .equatable()
+                        case .response:
+                            if record.state == .completed {
+                                HeadersView(headers: record.responseHeaders)
+                                BodyView(
+                                    data: record.responseBody,
+                                    contentType: record.responseContentType,
+                                    totalSize: record.responseSize,
+                                    editorMinHeight: editorMinHeight
+                                )
+                                .equatable()
+                            } else {
+                                Text(stateMessage).foregroundStyle(.secondary)
+                            }
                         }
                     }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
-    private var header: some View {
+    private var stateMessage: String {
+        switch record.state {
+        case .pending: return "Waiting for the server…"
+        case .failed(let reason): return reason
+        case .tunneled(let reason): return reason
+        case .completed: return ""
+        }
+    }
+}
+
+private struct RecordHeaderView: View {
+    @EnvironmentObject private var model: AppModel
+    let record: HTTPRecord
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 StatusBadge(record: record)
@@ -72,8 +101,8 @@ struct RecordDetailView: View {
                 Spacer()
                 PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
                     .help("Keep calls to this endpoint at the top of the traffic list")
-                Button("Copy URL") { copy(record.url.absoluteString) }
-                Button("Copy cURL") { copy(record.curlCommand) }
+                Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
+                Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
                 Button("Override Response") { model.createOverride(from: record) }
                     .buttonStyle(.borderedProminent)
                     .disabled(record.state != .completed)
@@ -84,20 +113,6 @@ struct RecordDetailView: View {
             .controlSize(.small)
         }
         .padding(12)
-    }
-
-    private var stateMessage: String {
-        switch record.state {
-        case .pending: return "Waiting for the server…"
-        case .failed(let reason): return reason
-        case .tunneled(let reason): return reason
-        case .completed: return ""
-        }
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -138,29 +153,35 @@ private struct QueryParametersView: View {
     }
 }
 
-private struct BodyView: View {
-    let content: BodyContent
+private struct BodyView: View, Equatable {
+    let data: Data
+    let contentType: String?
     let totalSize: Int
+    let editorMinHeight: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("preferredBodyFormat") private var preferredFormat = ""
     @State private var chosenFormat: BodyFormat?
 
-    /// Rendering megabytes of text in SwiftUI is slow; longer bodies are cut for display only.
+    /// Highlight.js runs over the full string; longer bodies are cut for display only (Copy keeps everything).
     private static let displayLimit = 400_000
 
-    init(data: Data, contentType: String?, totalSize: Int) {
-        content = BodyContent(data: data, contentType: contentType)
-        self.totalSize = totalSize
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.data == rhs.data &&
+        lhs.contentType == rhs.contentType &&
+        lhs.totalSize == rhs.totalSize &&
+        lhs.editorMinHeight == rhs.editorMinHeight
     }
 
     /// The format picked for this body, else the last one picked anywhere if it applies, else the best fit.
-    private var format: BodyFormat? {
-        let available = content.availableFormats
+    private func selectedFormat(from available: [BodyFormat]) -> BodyFormat? {
         if let chosenFormat, available.contains(chosenFormat) { return chosenFormat }
         if let preferred = BodyFormat(rawValue: preferredFormat), available.contains(preferred) { return preferred }
         return available.first
     }
 
     var body: some View {
+        let content = BodyContent(data: data, contentType: contentType)
+        let format = selectedFormat(from: content.availableFormats)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text("Body").font(.headline)
@@ -198,8 +219,26 @@ private struct BodyView: View {
                 }
             case .table:
                 KeyValueTable(rows: content.tableRows)
-            case .some(let format):
-                let text = content.text(for: format) ?? ""
+            case .json, .raw:
+                let fullText = content.text(for: format!) ?? ""
+                let isCut = fullText.count > Self.displayLimit
+                let shownText = isCut ? String(fullText.prefix(Self.displayLimit)) + "\n… (cut for display)" : fullText
+                if isCut {
+                    Text("Showing first \(Self.displayLimit.formatted()) characters — use Copy for the full body.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HighlightedCodeView(
+                    source: shownText,
+                    language: format == .json
+                        ? .json
+                        : CodeAppearance.language(contentType: contentType, body: shownText, isJSON: content.isJSON),
+                    theme: CodeAppearance.theme(for: colorScheme)
+                )
+                .equatable()
+                .frame(minHeight: editorMinHeight, maxHeight: .infinity)
+            case .decoded, .hex:
+                let text = content.text(for: format!) ?? ""
                 Text(text.count > Self.displayLimit ? String(text.prefix(Self.displayLimit)) + "\n… (cut for display)" : text)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
