@@ -4,6 +4,8 @@ A network inspector for macOS, like Charles or Proxyman, where setup takes as fe
 captures HTTP and HTTPS traffic from this Mac, iOS and tvOS simulators, and physical iPhones and Apple TVs,
 and it can answer calls with local data. Nothing is added to the apps being inspected.
 
+See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what changed in each release.
+
 ## Run it
 
 Open `NetworkInspector.xcodeproj` in Xcode and press **Run (`⌘R`)** (or **Test (`⌘U`)**).
