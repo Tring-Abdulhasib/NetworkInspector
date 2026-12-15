@@ -83,7 +83,7 @@ struct TrafficView: View {
     private var title: String {
         switch model.sidebarSelection {
         case .device(let id): return model.deviceLabel(for: id)
-        case .app(let name): return name
+        case .app(let key): return model.appName(forKey: key)
         default: return "All Traffic"
         }
     }
@@ -158,6 +158,7 @@ private struct TrafficTable: View {
                 Divider()
                 Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
                 Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
+                Button("Open in Composer") { model.openInComposer(record) }
             }
         }
     }
@@ -292,6 +293,7 @@ private struct HostGroupedTable: View {
             Divider()
             Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
             Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
+                Button("Open in Composer") { model.openInComposer(record) }
         }
     }
 

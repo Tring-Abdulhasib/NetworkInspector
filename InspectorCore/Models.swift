@@ -27,6 +27,9 @@ public struct HTTPRecord: Identifiable, Sendable {
     public var clientAddress: String
     /// For calls from this Mac (127.0.0.1): the Mac app or simulator that made it, when it could be found.
     public var localOrigin: LocalOrigin?
+    /// The User-Agent of the proxy `CONNECT` that opened this call's tunnel. Older iOS versions put the
+    /// app's own default there even when the call itself carries an SDK's User-Agent; iOS 15 and later send none.
+    public var tunnelUserAgent: String?
     public var method: String
     public var url: URL
     public var requestHeaders: [HeaderField]
@@ -96,12 +99,9 @@ public struct HTTPRecord: Identifiable, Sendable {
     public var requestContentType: String? { header("Content-Type", in: requestHeaders) }
     public var responseContentType: String? { header("Content-Type", in: responseHeaders) }
 
-    /// The app name from the User-Agent, such as `MyApp` from `MyApp/1.2 CFNetwork/... Darwin/...`.
-    public var clientApp: String? {
-        guard let agent = header("User-Agent", in: requestHeaders), !agent.isEmpty else { return nil }
-        let first = agent.split(separator: " ").first.map(String.init) ?? agent
-        let name = first.split(separator: "/").first.map(String.init) ?? first
-        return name.removingPercentEncoding ?? name
+    /// Who the User-Agent says made the call. See `AgentIdentity`.
+    public var agentIdentity: AgentIdentity? {
+        header("User-Agent", in: requestHeaders).flatMap(AgentIdentity.parse(userAgent:))
     }
 
     /// The call as a `curl` command.

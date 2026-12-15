@@ -1,4 +1,4 @@
-# Network Inspector
+# Pigeon
 
 A network inspector for macOS, like Charles or Proxyman, where setup takes as few steps as possible. It
 captures HTTP and HTTPS traffic from this Mac, iOS and tvOS simulators, and physical iPhones and Apple TVs,
@@ -11,7 +11,7 @@ Open `NetworkInspector.xcodeproj` in Xcode and press **Run (`⌘R`)** (or **Test
 Or build an app bundle from the command line:
 
 ```bash
-Scripts/build-app.sh && open build/NetworkInspector.app
+Scripts/build-app.sh && open build/Pigeon.app
 ```
 
 Or run the test suite from the command line:
@@ -47,6 +47,16 @@ Turning on certificate trust on the device is the one step Apple does not let an
   ready to edit. Match by method, host, path or GraphQL operation name. Set the status, headers, body and
   delay, or drop the connection. Rules are plain JSON: use Share › Export to keep a set in a repo for the
   team. A banner shows while any override is on.
+- **Composer:** a small request builder. Paste a cURL command (from Chrome, Safari, Postman or this app),
+  or right-click any captured call and choose *Open in Composer*. Edit the method, URL, query parameters,
+  headers and body, press *Send* (`⌘↩`), and read the response with the same viewer as captured calls.
+  Requests go straight to the server, not through the proxy. Tabs are kept between launches.
+- **AI agents (MCP):** Setup › AI Agents turns on a Model Context Protocol server at
+  `http://127.0.0.1:9091/mcp`, reachable only from this Mac. Agents such as Cursor, Claude Code, VS Code
+  and Claude Desktop can list and read captured calls, wait for the next matching call, send requests, and
+  add or remove overrides, so they can check what an app does over the network without a person reading
+  the traffic. Setup shows the snippet for each client. ChatGPT connects only to servers on the internet,
+  so it would need a tunnel to this Mac.
 - **Pinning-aware:** a host that rejects the certificate twice, from a device that otherwise trusts it,
   is passed through undecrypted so the app keeps working. If a device does not trust the certificate yet,
   the traffic list says so instead of failing silently.
@@ -55,7 +65,10 @@ Turning on certificate trust on the device is the one step Apple does not let an
 
 ## Layout
 
-- `NetworkInspector.xcodeproj`: the macOS Xcode project (`NetworkInspector` app, `InspectorCore` static library, `InspectorCoreTests` test bundle).
+The project, target and folders keep their original `NetworkInspector` names, and the bundle ID stays
+`com.networkinspector.app`, so saved settings and the certificate already trusted on devices keep working.
+
+- `NetworkInspector.xcodeproj`: the macOS Xcode project (`NetworkInspector` target, which builds `Pigeon.app`, `InspectorCore` static library, `InspectorCoreTests` test bundle).
 - `InspectorCore`: the proxy (SwiftNIO), certificate authority (swift-certificates), profile builder,
   override rules, simulator setup and Mac proxy control. It has no UI.
 - `NetworkInspector`: the SwiftUI app, Asset Catalog, `Info.plist`, and entitlements.

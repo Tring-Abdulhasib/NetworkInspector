@@ -10,7 +10,7 @@ import X509
 /// working across launches. It signs a short-lived certificate for each host the proxy decrypts.
 public final class CertificateAuthority: @unchecked Sendable {
 
-    public static let commonName = "Network Inspector Root CA"
+    public static let commonName = "Pigeon Root CA"
 
     public let certificate: Certificate
     private let privateKey: P256.Signing.PrivateKey
@@ -86,7 +86,7 @@ public final class CertificateAuthority: @unchecked Sendable {
         let host = Host.current().localizedName ?? "Mac"
         let name = try DistinguishedName {
             CommonName("\(commonName) (\(host))")
-            OrganizationName("Network Inspector")
+            OrganizationName("Pigeon")
         }
         let publicKey = Certificate.PublicKey(key.publicKey)
         let now = Date()
@@ -111,7 +111,7 @@ public final class CertificateAuthority: @unchecked Sendable {
     private func makeLeafCertificate(host: String) throws -> Certificate {
         let subject = try DistinguishedName {
             CommonName(host)
-            OrganizationName("Network Inspector")
+            OrganizationName("Pigeon")
         }
         let altName: GeneralName
         if let ipBytes = Self.ipAddressBytes(host) {

@@ -624,6 +624,322 @@ final class TrafficSourceTests: XCTestCase {
     }
 }
 
+final class AppIdentityTests: XCTestCase {
+    func testNameVariantsOfOneAppShareAKey() {
+        let agents = ["MyApp-tvOS/10.2.1", "MyApp tvOS", "MyApp/7 CFNetwork/3826.500.1 Darwin/25.2.0", "MyAppTVOS/3"]
+        let keys = Set(agents.compactMap { AgentIdentity.parse(userAgent: $0)?.appKey })
+        XCTAssertEqual(keys, ["myapp"])
+        XCTAssertEqual(AgentIdentity.appKey(for: "My%20App"), AgentIdentity.appKey(for: "My App tvOS"))
+        XCTAssertNotEqual(AgentIdentity.appKey(for: "MyApp"), AgentIdentity.appKey(for: "OtherApp"))
+    }
+
+    func testRolesOfHelpersAndSystemServices() {
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "VLBeacon/10.2.1 tvOS/27.2 (Apple TV)")?.role, .helper(.sdk))
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "VLBeacon/10.2.1 tvOS/27.2 (Apple TV)")?.version, "10.2.1")
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "AppleCoreMedia/1.0.0.22K557 (Apple TV; U; CPU OS 27_2 like Mac OS X; en_in)")?.role, .helper(.media))
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148")?.role, .helper(.webView))
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")?.name, "Safari")
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "trustd/1.0 CFNetwork/3826 Darwin/25.2.0")?.role, .system)
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "com.apple.mobileassetd/1.0")?.role, .system)
+        XCTAssertEqual(AgentIdentity.parse(userAgent: "MyApp-tvOS/10.2.1")?.role, .app)
+    }
+
+    func testAppNameEndingInAnOSIsNotTheOS() {
+        XCTAssertEqual(DeviceDescriptor.parse(userAgent: "MyApp-tvOS/10.0")?.os, nil)
+        XCTAssertEqual(DeviceDescriptor.parse(userAgent: "VLBeacon/10.2.1 tvOS/27.2 (Apple TV)")?.os, "tvOS 27.2")
+    }
+
+    func testBundleIDFromAlamofireStyleAgent() {
+        let agent = AgentIdentity.parse(userAgent: "MyApp/10.0 (com.example.myapp.tvos; build:7; tvOS 27.2.0) Alamofire/5.9.1")
+        XCTAssertEqual(agent?.bundleID, "com.example.myapp.tvos")
+        XCTAssertNil(AgentIdentity.parse(userAgent: "AppleCoreMedia/1.0 (Apple TV; U; CPU OS 27_2 like Mac OS X; en_in)")?.bundleID)
+    }
+}
+
+final class AppAttributionTests: XCTestCase {
+    private let tv = "192.168.1.42"
+    private let start = Date(timeIntervalSince1970: 1_000_000)
+
+    private func add(_ attribution: inout AppAttribution, _ agent: String?, device: String? = nil, at seconds: TimeInterval = 0,
+                     localApp: String? = nil, tunnel: String? = nil) -> UUID {
+        let id = UUID()
+        attribution.add(id: id, device: device ?? tv, date: start.addingTimeInterval(seconds), localApp: localApp,
+                        tunnelAgent: tunnel.flatMap(AgentIdentity.parse(userAgent:)),
+                        agent: agent.flatMap(AgentIdentity.parse(userAgent:)))
+        return id
+    }
+
+    func testOneTVAppsCallsLandInOneApp() {
+        var attribution = AppAttribution()
+        let ids = [
+            add(&attribution, "MyApp-tvOS/10.2.1", at: 0),
+            add(&attribution, "MyApp tvOS", at: 1),
+            add(&attribution, "MyApp/7 CFNetwork/3826.500.1 Darwin/25.2.0", at: 2),
+            add(&attribution, "VLBeacon/10.2.1 tvOS/27.2 (Apple TV)", at: 3),
+            add(&attribution, "AppleCoreMedia/1.0.0.22K557 (Apple TV; U; CPU OS 27_2 like Mac OS X; en_in)", at: 4),
+            add(&attribution, nil, at: 5),
+        ]
+        XCTAssertEqual(Set(ids.compactMap { attribution.assignments[$0]?.appKey }), ["myapp"])
+        XCTAssertEqual(attribution.apps["myapp"]?.displayName, "MyApp")
+        XCTAssertEqual(attribution.assignments[ids[3]]?.helper, "VLBeacon SDK")
+        XCTAssertEqual(attribution.apps.count, 1, "helpers are not listed as apps of their own")
+    }
+
+    func testHelperBeforeTheAppIsClaimedWhenTheAppShowsUp() {
+        var attribution = AppAttribution()
+        let beacon = add(&attribution, "VLBeacon/10.2.1 tvOS/27.2 (Apple TV)", at: 0)
+        XCTAssertEqual(attribution.assignments[beacon]?.method, .helperAlone)
+        let changed = attribution.add(id: UUID(), device: tv, date: start.addingTimeInterval(20), localApp: nil, tunnelAgent: nil,
+                                      agent: AgentIdentity.parse(userAgent: "MyApp-tvOS/10.2.1"))
+        XCTAssertTrue(changed.contains(beacon))
+        XCTAssertEqual(attribution.assignments[beacon]?.appKey, "myapp")
+        XCTAssertNil(attribution.apps["vlbeacon"], "the placeholder app goes away")
+    }
+
+    func testHelperVersionPicksTheRightAppWhenTwoAreActive() {
+        var attribution = AppAttribution()
+        _ = add(&attribution, "MyApp-tvOS/10.2.1", at: 0)
+        _ = add(&attribution, "OtherApp/4.0", at: 10)
+        let beacon = add(&attribution, "VLBeacon/10.2.1 tvOS/27.2 (Apple TV)", at: 20)
+        let media = add(&attribution, "AppleCoreMedia/1.0.0.22K557 (Apple TV; U; CPU OS 27_2 like Mac OS X)", at: 21)
+        XCTAssertEqual(attribution.assignments[beacon]?.appKey, "myapp", "matched by version")
+        XCTAssertEqual(attribution.assignments[media]?.appKey, "otherapp", "no version to match: the most recent app")
+    }
+
+    func testHelpersStayOnTheirOwnDevice() {
+        var attribution = AppAttribution()
+        _ = add(&attribution, "MyApp-tvOS/10.2.1", device: "192.168.1.50")
+        let media = add(&attribution, "AppleCoreMedia/1.0.0.22K557", device: tv, at: 1)
+        XCTAssertEqual(attribution.assignments[media]?.appKey, "applecoremedia")
+    }
+
+    func testHelpersFarFromTheAppInTimeAreNotCredited() {
+        var attribution = AppAttribution()
+        _ = add(&attribution, "MyApp-tvOS/10.2.1", at: 0)
+        let late = add(&attribution, "AppleCoreMedia/1.0.0.22K557", at: 60 * 60)
+        XCTAssertEqual(attribution.assignments[late]?.appKey, "applecoremedia")
+    }
+
+    func testProcessNameWinsForSimulatorAndMacCalls() {
+        var attribution = AppAttribution()
+        let beacon = add(&attribution, "VLBeacon/10.2.1 iOS/18.0 (iPhone)", device: "simulator:ABC", localApp: "My App")
+        XCTAssertEqual(attribution.assignments[beacon]?.appKey, "myapp")
+        XCTAssertEqual(attribution.assignments[beacon]?.method, .process)
+        XCTAssertEqual(attribution.apps["myapp"]?.displayName, "My App")
+    }
+
+    func testTunnelAgentNamesTheAppBehindAnSDKAgent() {
+        var attribution = AppAttribution()
+        let id = add(&attribution, "VLBeacon/10.2.1 tvOS/15.0 (Apple TV)", tunnel: "MyApp/7 CFNetwork/1240 Darwin/21.0.0")
+        XCTAssertEqual(attribution.assignments[id]?.appKey, "myapp")
+        XCTAssertEqual(attribution.assignments[id]?.method, .tunnel)
+    }
+
+    func testSystemServicesAreTheirOwnApps() {
+        var attribution = AppAttribution()
+        _ = add(&attribution, "MyApp-tvOS/10.2.1")
+        let trust = add(&attribution, "trustd/1.0 CFNetwork/3826 Darwin/25.2.0", at: 1)
+        XCTAssertEqual(attribution.assignments[trust]?.appKey, "trustd")
+        XCTAssertEqual(attribution.apps["trustd"]?.isSystem, true)
+    }
+
+    func testConnectUserAgentIsReadFromThePreamble() {
+        let preamble = "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\nUser-Agent: MyApp/7 CFNetwork/1240 Darwin/21.0.0\r\n\r\n"
+        XCTAssertEqual(ConnectionRouter.header("user-agent", in: preamble), "MyApp/7 CFNetwork/1240 Darwin/21.0.0")
+        XCTAssertNil(ConnectionRouter.header("User-Agent", in: "CONNECT a.com:443 HTTP/1.1\r\nHost: a.com\r\n\r\n"))
+    }
+}
+
+final class AppleTVInstallerTests: XCTestCase {
+    func testPairedAppleTVsFromDevicectlJSON() {
+        let json = #"""
+        {"result":{"devices":[
+          {"identifier":"A","deviceProperties":{"name":"Living Room","osVersionNumber":"27.2"},
+           "hardwareProperties":{"platform":"tvOS","reality":"physical"},
+           "connectionProperties":{"pairingState":"paired","tunnelState":"unavailable"}},
+          {"identifier":"B","deviceProperties":{"name":"Office TV","osVersionNumber":"27.3"},
+           "hardwareProperties":{"platform":"tvOS","reality":"physical"},
+           "connectionProperties":{"pairingState":"paired","tunnelState":"disconnected"}},
+          {"identifier":"C","deviceProperties":{"name":"Apple TV"},
+           "hardwareProperties":{"platform":"tvOS","reality":"simulated"},
+           "connectionProperties":{"pairingState":"paired"}},
+          {"identifier":"D","deviceProperties":{"name":"Phone"},
+           "hardwareProperties":{"platform":"iOS","reality":"physical"},
+           "connectionProperties":{"pairingState":"paired","tunnelState":"connected"}},
+          {"identifier":"E","deviceProperties":{"name":"Unpaired"},
+           "hardwareProperties":{"platform":"tvOS","reality":"physical"},
+           "connectionProperties":{"pairingState":"unpaired"}}
+        ]}}
+        """#
+        let tvs = AppleTVInstaller.parse(devicesJSON: Data(json.utf8))
+        XCTAssertEqual(tvs.map(\.name), ["Office TV", "Living Room"], "physical paired TVs only, awake first")
+        XCTAssertEqual(tvs.first?.isReachable, true)
+        XCTAssertEqual(tvs.last?.isReachable, false)
+        XCTAssertEqual(tvs.last?.osVersion, "27.2")
+    }
+
+    func testAsleepErrorIsExplained() {
+        let message = AppleTVInstaller.explain("ERROR: The device is not able to fulfill the requested usage assertion requirements. (com.apple.dt.CoreDeviceError error 4016 (0xFB0))")
+        XCTAssertTrue(message.contains("asleep"))
+    }
+}
+
+final class CurlParserTests: XCTestCase {
+    func testChromeStyleCommand() throws {
+        let command = """
+        curl 'https://api.example.com/graphql?operationName=Home' \\
+          -H 'accept: application/json' \\
+          -H 'content-type: application/json' \\
+          --data-raw '{"operationName":"Home","variables":{"id":"it'\\''s"}}' \\
+          --compressed
+        """
+        let result = try CurlParser.parse(command)
+        XCTAssertEqual(result.request.method, "POST")
+        XCTAssertEqual(result.request.url, "https://api.example.com/graphql?operationName=Home")
+        XCTAssertEqual(result.request.header("Content-Type"), "application/json")
+        XCTAssertEqual(result.request.body, #"{"operationName":"Home","variables":{"id":"it's"}}"#)
+        XCTAssertEqual(result.warnings, [])
+    }
+
+    func testOwnCopyCurlRoundTrips() throws {
+        let original = ComposedRequest(method: "PUT", url: "https://api.example.com/v1/items/7?x=1",
+                                       headers: [EditableField(name: "Authorization", value: "Bearer a'b")], body: "{\"a\":1}")
+        let parsed = try CurlParser.parse(original.curlCommand).request
+        XCTAssertEqual(parsed.method, "PUT")
+        XCTAssertEqual(parsed.url, original.url)
+        XCTAssertEqual(parsed.header("Authorization"), "Bearer a'b")
+        XCTAssertEqual(parsed.body, original.body)
+    }
+
+    func testCapturedCallsCurlParses() throws {
+        let record = HTTPRecord(clientAddress: "127.0.0.1", method: "GET", url: URL(string: "https://x.com/a?b=c")!,
+                                requestHeaders: [HeaderField(name: "Accept", value: "*/*")], requestBody: Data(), graphQLOperation: nil)
+        let parsed = try CurlParser.parse(record.curlCommand).request
+        XCTAssertEqual(parsed.method, "GET")
+        XCTAssertEqual(parsed.url, "https://x.com/a?b=c")
+        XCTAssertEqual(parsed.header("Accept"), "*/*")
+    }
+
+    func testOptionsShorthandAndQuoting() throws {
+        let result = try CurlParser.parse(#"curl -sSL -XDELETE -H"X-Token: a b" -u user:pass "https://x.com/a b" -A 'Agent/1'"#)
+        XCTAssertEqual(result.request.method, "DELETE")
+        XCTAssertEqual(result.request.header("X-Token"), "a b")
+        XCTAssertEqual(result.request.header("Authorization"), "Basic " + Data("user:pass".utf8).base64EncodedString())
+        XCTAssertEqual(result.request.header("User-Agent"), "Agent/1")
+        XCTAssertEqual(result.request.url, "https://x.com/a b")
+    }
+
+    func testGetWithDataBuildsAQueryAndJSONFlagSetsHeaders() throws {
+        let query = try CurlParser.parse("curl -G https://x.com/search -d q=swift --data-urlencode 'tag=a&b'").request
+        XCTAssertEqual(query.method, "GET")
+        XCTAssertEqual(query.url, "https://x.com/search?q=swift&tag=a%26b")
+        XCTAssertEqual(query.body, "")
+
+        let json = try CurlParser.parse(#"curl --json '{"a":1}' x.com/api"#).request
+        XCTAssertEqual(json.method, "POST")
+        XCTAssertEqual(json.url, "http://x.com/api")
+        XCTAssertEqual(json.header("Accept"), "application/json")
+    }
+
+    func testDollarQuotesAndWindowsCmdCopy() throws {
+        XCTAssertEqual(try CurlParser.parse("curl $'https://x.com' --data-raw $'line1\\nline2'").request.body, "line1\nline2")
+        let cmd = "curl \"https://x.com/a\" ^\n  -H \"accept: ^\"json^\"\" ^\n  --data-raw \"{^\"a^\":1}\""
+        let parsed = try CurlParser.parse(cmd).request
+        XCTAssertEqual(parsed.header("accept"), "\"json\"")
+        XCTAssertEqual(parsed.body, #"{"a":1}"#)
+    }
+
+    func testUnsupportedPartsAreWarnedAndErrorsAreClear() {
+        XCTAssertEqual(try CurlParser.parse("curl -F file=@a.png https://x.com").warnings.count, 1)
+        XCTAssertThrowsError(try CurlParser.parse("wget https://x.com")) { XCTAssertEqual($0 as? CurlParser.ParseError, .notCurl) }
+        XCTAssertThrowsError(try CurlParser.parse("curl -H 'a: b'")) { XCTAssertEqual($0 as? CurlParser.ParseError, .missingURL) }
+        XCTAssertThrowsError(try CurlParser.parse("curl 'https://x.com")) { XCTAssertEqual($0 as? CurlParser.ParseError, .unterminatedQuote) }
+    }
+
+    func testQueryRowsEditTheURL() {
+        var request = ComposedRequest(url: "https://x.com/a?page=1&size=20")
+        var rows = request.queryParameters
+        XCTAssertEqual(rows.map(\.name), ["page", "size"])
+        rows[0].value = "2"
+        rows[1].isEnabled = false
+        request.url = request.settingQuery(rows)
+        XCTAssertEqual(request.url, "https://x.com/a?page=2")
+    }
+}
+
+private struct EchoTools: MCPToolProvider {
+    let tools = [MCPTool(name: "echo", description: "Echoes", inputSchema: ["type": "object"], readOnly: true)]
+    func callTool(_ name: String, arguments: JSONValue) async -> MCPToolResult {
+        .json(["said": arguments["text"] ?? .null])
+    }
+}
+
+final class MCPProtocolTests: XCTestCase {
+    private func call(_ json: String) async -> JSONValue? {
+        guard let data = await MCPProtocol().handle(Data(json.utf8), provider: EchoTools()) else { return nil }
+        return JSONValue.parse(data)
+    }
+
+    func testInitializeNegotiatesVersion() async {
+        let known = await call(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)
+        XCTAssertEqual(known?["result"]?["protocolVersion"], "2025-03-26")
+        XCTAssertEqual(known?["result"]?["serverInfo"]?["version"], .string(MCPProtocol().version))
+        XCTAssertNotNil(known?["result"]?["capabilities"]?["tools"])
+        let future = await call(#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#)
+        XCTAssertEqual(future?["result"]?["protocolVersion"], .string(MCPProtocol.supportedVersions[0]))
+        XCTAssertEqual(future?["id"], "a")
+    }
+
+    func testNotificationsGetNoAnswer() async {
+        let response = await call(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        XCTAssertNil(response)
+    }
+
+    func testListAndCallTools() async {
+        let list = await call(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        guard case .array(let tools)? = list?["result"]?["tools"] else { return XCTFail("no tools") }
+        XCTAssertEqual(tools.first?["name"], "echo")
+        XCTAssertEqual(tools.first?["annotations"]?["readOnlyHint"], true)
+
+        let result = await call(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}"#)
+        guard case .array(let content)? = result?["result"]?["content"], let text = content.first?["text"]?.string else {
+            return XCTFail("no content")
+        }
+        XCTAssertEqual(JSONValue.parse(Data(text.utf8))?["said"], "hi")
+        XCTAssertEqual(result?["result"]?["isError"], false)
+    }
+
+    func testErrors() async {
+        let unknownTool = await call(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope"}}"#)
+        XCTAssertEqual(unknownTool?["error"]?["code"], -32602)
+        let unknownMethod = await call(#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#)
+        XCTAssertEqual(unknownMethod?["error"]?["code"], -32601)
+        let garbage = await call("not json")
+        XCTAssertEqual(garbage?["error"]?["code"], -32700)
+    }
+
+    func testBatchAndOrigin() async {
+        let batch = await call(#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]"#)
+        guard case .array(let answers)? = batch else { return XCTFail("no batch") }
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertTrue(MCPProtocol.isAllowedOrigin(nil))
+        XCTAssertTrue(MCPProtocol.isAllowedOrigin("http://localhost:6274"))
+        XCTAssertFalse(MCPProtocol.isAllowedOrigin("https://evil.example.com"))
+    }
+}
+
+final class OverrideStatusTests: XCTestCase {
+    /// A rule with -1 or 999 once crashed the proxy when it answered a call.
+    func testOutOfRangeStatusIsSentAs500() {
+        XCTAssertEqual(OverrideRule.validStatus(-1), 500)
+        XCTAssertEqual(OverrideRule.validStatus(0), 500)
+        XCTAssertEqual(OverrideRule.validStatus(999), 500)
+        XCTAssertEqual(OverrideRule.validStatus(100), 100)
+        XCTAssertEqual(OverrideRule.validStatus(503), 503)
+        XCTAssertEqual(OverrideRule.validStatus(599), 599)
+    }
+}
+
 final class PinTests: XCTestCase {
     func testTogglePinsAndUnpins() {
         var pins = Pins()

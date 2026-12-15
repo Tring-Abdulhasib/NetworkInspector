@@ -124,13 +124,17 @@ private struct RecordHeaderView: View {
                     Label("Override: \(rule)", systemImage: "square.and.pencil").foregroundStyle(.orange)
                 }
                 Label(model.deviceLabel(for: DeviceName.group(for: record)), systemImage: "iphone")
-                if let app = record.clientApp { Label(app, systemImage: "app") }
+                if let app = model.appLabel(for: record) {
+                    Label(app, systemImage: "app").help(model.appExplanation(for: record) ?? "")
+                }
                 if let duration = record.duration { Label("\(Int(duration * 1000)) ms", systemImage: "clock") }
                 Spacer()
                 PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
                     .help("Keep calls to this endpoint at the top of the traffic list")
                 Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
                 Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
+                Button("Open in Composer") { model.openInComposer(record) }
+                    .help("Edit and resend this call in the Composer")
                 Button("Override Response") { model.createOverride(from: record) }
                     .buttonStyle(.borderedProminent)
                     .disabled(record.state != .completed)
@@ -201,7 +205,7 @@ private enum PreparedBodyDisplay: Equatable, Sendable {
     case plainText(String, isCut: Bool)
 }
 
-private struct BodyView: View, Equatable {
+struct BodyView: View, Equatable {
     let data: Data
     let contentType: String?
     let totalSize: Int
@@ -461,7 +465,7 @@ private struct BodyView: View, Equatable {
 }
 
 /// Name/value rows with a filter, for form fields, query parameters and flattened JSON.
-private struct KeyValueTable: View {
+struct KeyValueTable: View {
     let rows: [KeyValue]
     var maxNameWidth: CGFloat = 300
     @State private var filter = ""

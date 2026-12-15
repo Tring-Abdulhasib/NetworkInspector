@@ -118,6 +118,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
             graphQLOperation: operation
         )
         record.localOrigin = server.origin(of: context.channel)
+        record.tunnelUserAgent = server.tunnelAgent(of: context.channel)
         server.emit(.started(record))
         let startedAt = Date()
 
@@ -244,7 +245,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         // Otherwise NIO frames the body with chunked transfer encoding as it streams.
         httpHeaders.replaceOrAdd(name: "Connection", value: exchange.keepAlive ? "keep-alive" : "close")
 
-        let responseHead = HTTPResponseHead(version: exchange.version, status: HTTPResponseStatus(statusCode: status), headers: httpHeaders)
+        let responseHead = HTTPResponseHead(version: exchange.version, status: HTTPResponseStatus(statusCode: OverrideRule.validStatus(status)), headers: httpHeaders)
         context.writeAndFlush(wrapOutboundOut(.head(responseHead)), promise: nil)
         exchange.headSent = true
         exchange.multipartBoundary = boundary
@@ -291,7 +292,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
                 context.close(promise: nil)
             } else {
                 let host = exchange.record.url.host ?? "the server"
-                let message = Data("Network Inspector could not reach \(host): \(error.localizedDescription)".utf8)
+                let message = Data("Pigeon could not reach \(host): \(error.localizedDescription)".utf8)
                 write(context: context, version: exchange.version, status: 502,
                       headers: [HeaderField(name: "Content-Type", value: "text/plain; charset=utf-8")],
                       body: message, keepAlive: false)
@@ -346,6 +347,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
                                 requestHeaders: head.headers.map { HeaderField(name: $0.name, value: $0.value) },
                                 requestBody: Data(), graphQLOperation: nil)
         record.localOrigin = server.origin(of: context.channel)
+        record.tunnelUserAgent = server.tunnelAgent(of: context.channel)
         record.state = .tunneled("\(head.headers.first(name: "Upgrade") ?? "Protocol") upgrade: passed through to the server. Messages after the upgrade are not shown.")
         server.emit(.started(record))
 
@@ -397,7 +399,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
                 case .failure(let error):
                     handler.write(context: context, version: head.version, status: 502,
                                   headers: [HeaderField(name: "Content-Type", value: "text/plain; charset=utf-8")],
-                                  body: Data("Network Inspector could not reach \(host): \(error.localizedDescription)".utf8),
+                                  body: Data("Pigeon could not reach \(host): \(error.localizedDescription)".utf8),
                                   keepAlive: false)
                 }
             }
@@ -462,7 +464,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         }
         httpHeaders.replaceOrAdd(name: "Connection", value: keepAlive ? "keep-alive" : "close")
 
-        let responseHead = HTTPResponseHead(version: version, status: HTTPResponseStatus(statusCode: status), headers: httpHeaders)
+        let responseHead = HTTPResponseHead(version: version, status: HTTPResponseStatus(statusCode: OverrideRule.validStatus(status)), headers: httpHeaders)
         context.write(wrapOutboundOut(.head(responseHead)), promise: nil)
         if !body.isEmpty, !isHead, !bodyless {
             var buffer = context.channel.allocator.buffer(capacity: body.count)
@@ -509,9 +511,9 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         let reason: String
         switch verdict {
         case .clientDoesNotTrustCertificate:
-            reason = "This device does not trust the Network Inspector certificate yet. Install the profile, then turn on trust in Settings › General › About › Certificate Trust Settings."
+            reason = "This device does not trust the Pigeon certificate yet. Install the profile, then turn on trust in Settings › General › About › Certificate Trust Settings."
         case .clientDoesNotTrustCertificatePassingThrough:
-            reason = "This device does not trust the Network Inspector certificate. To keep its internet working, its HTTPS traffic is passed through without decryption for a minute, then decryption is tried again. Turn on trust in Settings › General › About › Certificate Trust Settings (on a Mac: Setup › Trust Certificate)."
+            reason = "This device does not trust the Pigeon certificate. To keep its internet working, its HTTPS traffic is passed through without decryption for a minute, then decryption is tried again. Turn on trust in Settings › General › About › Certificate Trust Settings (on a Mac: Setup › Trust Certificate)."
         case .rejectedOnce:
             reason = "The app rejected the certificate for \(host). If it happens again, \(host) will be passed through without decryption."
         case .pinnedNowPassingThrough:
@@ -522,6 +524,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         var record = HTTPRecord(clientAddress: client, method: "CONNECT", url: url,
                                 requestHeaders: [], requestBody: Data(), graphQLOperation: nil)
         record.localOrigin = server.origin(of: context.channel)
+        record.tunnelUserAgent = server.tunnelAgent(of: context.channel)
         record.state = .failed(reason)
         server.emit(.started(record))
     }

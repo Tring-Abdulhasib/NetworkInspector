@@ -25,7 +25,7 @@ struct LocalPages: Sendable {
             return html(indexPage(blockingBrowser: Self.nonSafariBrowser(userAgent)))
         case "/tv", "/profile", "/p", "/profile.mobileconfig":
             guard let data = profile() else {
-                return text(503, "The profile is not ready. Open Setup in Network Inspector on the Mac.")
+                return text(503, "The profile is not ready. Open Setup in Pigeon on the Mac.")
             }
             // No "Content-Disposition: attachment": with it, iOS saves the profile as a file in Downloads
             // and asks which app should open it, instead of offering to install it.
@@ -41,7 +41,7 @@ struct LocalPages: Sendable {
         case "/cert.pem":
             return Page(status: 200, headers: [
                 HeaderField(name: "Content-Type", value: "application/x-pem-file"),
-                HeaderField(name: "Content-Disposition", value: "attachment; filename=\"NetworkInspectorRootCA.pem\"")
+                HeaderField(name: "Content-Disposition", value: "attachment; filename=\"PigeonRootCA.pem\"")
             ], body: Data(certificatePEM.utf8))
         default:
             return text(404, "Not found. Try /tv for the device profile.")
@@ -80,7 +80,7 @@ struct LocalPages: Sendable {
         return """
         <!doctype html>
         <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Network Inspector</title>
+        <title>Pigeon</title>
         <style>
         body { font: -apple-system-body; font-family: -apple-system, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
         a.button { display: block; text-align: center; padding: .9rem; margin: 1rem 0; border-radius: .75rem; background: #0a84ff; color: white; text-decoration: none; font-weight: 600; }
@@ -89,13 +89,13 @@ struct LocalPages: Sendable {
         .url { font: 1.1rem ui-monospace, monospace; word-break: break-all; user-select: all; -webkit-user-select: all; }
         </style></head>
         <body>
-        <h1>Network Inspector</h1>
+        <h1>Pigeon</h1>
         \(browserWarning)
         <a class="button" href="/profile">Install profile</a>
         <ol>
         <li>In Safari, tap <b>Install profile</b>, then <b>Allow</b>.</li>
-        <li>Open <b>Settings › General › VPN &amp; Device Management</b>, tap <b>Network Inspector</b>, and install it.</li>
-        <li>Open <b>Settings › General › About › Certificate Trust Settings</b> and turn on <b>Network Inspector Root CA</b>.</li>
+        <li>Open <b>Settings › General › VPN &amp; Device Management</b>, tap <b>Pigeon</b>, and install it.</li>
+        <li>Open <b>Settings › General › About › Certificate Trust Settings</b> and turn on <b>Pigeon Root CA</b>.</li>
         </ol>
         <p><a href="/cert">Certificate only</a></p>
         </body></html>

@@ -55,6 +55,11 @@ public struct OverrideRule: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// A rule with no match criteria would override every call, so it matches nothing instead.
+    /// Status codes HTTP can carry. Anything else (a typo, or -1 from an imported rule) is sent as 500,
+    /// rather than crashing the proxy.
+    public static let statusRange = 100...599
+    public static func validStatus(_ code: Int) -> Int { statusRange.contains(code) ? code : 500 }
+
     public var hasCriteria: Bool {
         ![method, hostContains, pathContains, graphQLOperation].allSatisfy {
             $0.trimmingCharacters(in: .whitespaces).isEmpty

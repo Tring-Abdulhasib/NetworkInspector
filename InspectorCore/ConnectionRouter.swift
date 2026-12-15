@@ -102,6 +102,11 @@ final class ConnectionRouter: ChannelInboundHandler, RemovableChannelHandler {
             return
         }
 
+        if let agent = Self.header("User-Agent", in: preamble) {
+            server.registerTunnelAgent(agent, of: context.channel)
+            Log.connections.debug("CONNECT \(host, privacy: .public) user agent: \(agent, privacy: .public)")
+        }
+
         buffer.moveReaderIndex(forwardBy: preambleLength)
         buffered = buffer
         state = .awaitingFirstTunnelBytes(host: host, port: port)
@@ -111,6 +116,18 @@ final class ConnectionRouter: ChannelInboundHandler, RemovableChannelHandler {
         context.writeAndFlush(NIOAny(reply), promise: nil)
 
         if buffer.readableBytes > 0 { process(context: context) }
+    }
+
+    /// A header's value from a raw request preamble.
+    static func header(_ name: String, in preamble: String) -> String? {
+        for line in preamble.split(separator: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            if line[..<colon].trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(name) == .orderedSame {
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
     }
 
     private func install(context: ChannelHandlerContext, mode: ProxyHTTPHandler.Mode) {
@@ -152,6 +169,7 @@ final class ConnectionRouter: ChannelInboundHandler, RemovableChannelHandler {
                                     requestHeaders: [], requestBody: Data(), graphQLOperation: nil)
             record.state = .tunneled(reason)
             record.localOrigin = server.origin(of: context.channel)
+            record.tunnelUserAgent = server.tunnelAgent(of: context.channel)
             server.emit(.started(record))
         }
 

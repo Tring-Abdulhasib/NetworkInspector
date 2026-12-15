@@ -10,6 +10,7 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230)
         } detail: {
             switch model.sidebarSelection ?? .allTraffic {
+            case .composer: ComposerView()
             case .overrides: OverridesView()
             case .setup: SetupView()
             case .allTraffic, .device, .app: TrafficView()
@@ -44,6 +45,43 @@ private struct DeviceRow: View {
     }
 }
 
+private struct AppRow: View {
+    @Environment(AppModel.self) private var model
+    let app: AppModel.AppEntry
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(app.name).lineLimit(1)
+                    if model.isPinned(.app, app.id) { SidebarPin() }
+                }
+                if let detail = app.detail {
+                    Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        } icon: {
+            Image(systemName: app.isSystem ? "gearshape" : "app")
+        }
+        .badge(app.count)
+        .tag(AppModel.SidebarItem.app(app.id))
+        .help([app.name, app.detail].compactMap { $0 }.joined(separator: "\n"))
+        .contextMenu {
+            PinButton(kind: .app, id: app.id, noun: "App")
+            Divider()
+            Menu("Merge Into") {
+                ForEach(model.apps.filter { $0.id != app.id }) { other in
+                    Button(other.name) { model.mergeApp(app.id, into: other.id) }
+                }
+            }
+            .help("Count this app's calls as another app's, for names that belong to the same app")
+            if !app.merged.isEmpty {
+                Button("Separate Merged Apps") { model.separateMergedApps(from: app.id) }
+            }
+        }
+    }
+}
+
 private struct SidebarPin: View {
     var body: some View {
         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.red).help("Pinned")
@@ -73,22 +111,15 @@ private struct Sidebar: View {
             }
             if !model.apps.isEmpty {
                 Section("Apps") {
-                    ForEach(model.apps, id: \.name) { app in
-                        Label {
-                            HStack(spacing: 4) {
-                                Text(app.name).lineLimit(1)
-                                if model.isPinned(.app, app.name) { SidebarPin() }
-                            }
-                        } icon: {
-                            Image(systemName: "app")
-                        }
-                        .badge(app.count)
-                        .tag(AppModel.SidebarItem.app(app.name))
-                        .contextMenu { PinButton(kind: .app, id: app.name, noun: "App") }
+                    ForEach(model.apps) { app in
+                        AppRow(app: app)
                     }
                 }
             }
             Section("Tools") {
+                Label("Composer", systemImage: "paperplane")
+                    .tag(AppModel.SidebarItem.composer)
+                    .help("Build and send requests, or edit and resend captured calls")
                 Label("Overrides", systemImage: "square.and.pencil")
                     .badge(model.activeRuleCount)
                     .tag(AppModel.SidebarItem.overrides)

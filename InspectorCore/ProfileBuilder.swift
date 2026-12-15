@@ -43,7 +43,7 @@ public enum ProfileBuilder {
             "PayloadUUID": stableUUID(seed, salt: 1),
             "PayloadDisplayName": CertificateAuthority.commonName,
             "PayloadDescription": "Adds a CA root certificate",
-            "PayloadCertificateFileName": "NetworkInspectorRootCA.cer",
+            "PayloadCertificateFileName": "PigeonRootCA.cer",
             "PayloadContent": Data(certificateDER)
         ]]
 
@@ -55,7 +55,7 @@ public enum ProfileBuilder {
                 "PayloadVersion": 1,
                 "PayloadIdentifier": "\(base).wifi",
                 "PayloadUUID": stableUUID(seed, salt: 2),
-                "PayloadDisplayName": "Wi-Fi (\(settings.ssid)) via Network Inspector",
+                "PayloadDisplayName": "Wi-Fi (\(settings.ssid)) via Pigeon",
                 "PayloadDescription": "Configures Wi-Fi settings",
                 "SSID_STR": settings.ssid,
                 "HIDDEN_NETWORK": false,
@@ -74,17 +74,17 @@ public enum ProfileBuilder {
         }
 
         let description = settings.canIncludeWiFi
-            ? "Installs the Network Inspector certificate and joins \(settings.ssid) through the proxy at \(settings.proxyHost):\(settings.proxyPort)."
-            : "Installs the Network Inspector certificate. Set the Wi-Fi proxy to \(settings.proxyHost):\(settings.proxyPort) by hand."
+            ? "Installs the Pigeon certificate and joins \(settings.ssid) through the proxy at \(settings.proxyHost):\(settings.proxyPort)."
+            : "Installs the Pigeon certificate. Set the Wi-Fi proxy to \(settings.proxyHost):\(settings.proxyPort) by hand."
 
         let profile: [String: Any] = [
             "PayloadType": "Configuration",
             "PayloadVersion": 1,
             "PayloadIdentifier": base,
             "PayloadUUID": stableUUID(seed, salt: 0),
-            "PayloadDisplayName": "Network Inspector",
+            "PayloadDisplayName": "Pigeon",
             "PayloadDescription": description,
-            "PayloadOrganization": "Network Inspector",
+            "PayloadOrganization": "Pigeon",
             "PayloadRemovalDisallowed": false,
             "PayloadContent": payloads
         ]

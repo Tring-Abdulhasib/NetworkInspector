@@ -1,6 +1,6 @@
 import Foundation
 
-/// Points the Mac's HTTP and HTTPS proxy at Network Inspector ("Capture this Mac"), and puts the previous
+/// Points the Mac's HTTP and HTTPS proxy at Pigeon ("Capture this Mac"), and puts the previous
 /// settings back afterwards.
 ///
 /// The previous settings are saved to disk before anything changes. If the app quits unexpectedly while

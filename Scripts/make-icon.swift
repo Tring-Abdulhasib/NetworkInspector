@@ -1,4 +1,5 @@
-// Draws the Network Inspector app icon: a police cap in black, white and red on a macOS rounded square.
+// Draws the Pigeon app icon: an ivory carrier pigeon in flight on a muted slate tile, with a fine
+// engraved border, in the spirit of an old postage stamp.
 // Usage: swift Scripts/make-icon.swift <output.png> [size]
 // Scripts/build-icon.sh renders all macOS sizes into NetworkInspector/Assets.xcassets/AppIcon.appiconset.
 import AppKit
@@ -7,13 +8,12 @@ let arguments = CommandLine.arguments
 let outputPath = arguments.count > 1 ? arguments[1] : "AppIcon.png"
 let pixels = arguments.count > 2 ? Int(arguments[2]) ?? 1024 : 1024
 
-// Palette
-let ink = NSColor(srgbRed: 0.06, green: 0.06, blue: 0.07, alpha: 1)
-let inkLight = NSColor(srgbRed: 0.17, green: 0.17, blue: 0.19, alpha: 1)
-let paper = NSColor(srgbRed: 0.98, green: 0.98, blue: 0.97, alpha: 1)
-let paperShade = NSColor(srgbRed: 0.80, green: 0.80, blue: 0.82, alpha: 1)
-let signal = NSColor(srgbRed: 0.89, green: 0.11, blue: 0.14, alpha: 1)
-let signalDark = NSColor(srgbRed: 0.62, green: 0.05, blue: 0.08, alpha: 1)
+// Palette: pigeon greys and an ivory, nothing saturated.
+let slateTop = NSColor(srgbRed: 0.30, green: 0.35, blue: 0.41, alpha: 1)
+let slateBottom = NSColor(srgbRed: 0.17, green: 0.20, blue: 0.25, alpha: 1)
+let ivory = NSColor(srgbRed: 0.95, green: 0.93, blue: 0.88, alpha: 1)
+let ivoryShade = NSColor(srgbRed: 0.83, green: 0.81, blue: 0.76, alpha: 1)
+let ink = NSColor(srgbRed: 0.20, green: 0.23, blue: 0.28, alpha: 1)
 
 guard let bitmap = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
@@ -28,221 +28,150 @@ let cg = context.cgContext
 cg.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
 cg.translateBy(x: 0, y: 1024)
 cg.scaleBy(x: 1, y: -1)
+/// Fine detail disappears at small sizes; skip it there.
+let isSmall = pixels <= 64
 
 func gradient(_ colors: [NSColor], _ locations: [CGFloat]) -> CGGradient {
     CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors.map(\.cgColor) as CFArray, locations: locations)!
 }
 
-func fill(_ path: CGPath, with colors: [NSColor], from start: CGPoint, to end: CGPoint) {
-    cg.saveGState()
-    cg.addPath(path)
-    cg.clip()
-    cg.drawLinearGradient(gradient(colors, colors.count == 2 ? [0, 1] : [0, 0.5, 1]), start: start, end: end, options: [])
-    cg.restoreGState()
-}
+func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
 
-// MARK: Background: Apple's icon grid (824 pt square, 100 pt margin), near-black with a soft red glow.
+// MARK: Tile: Apple's icon grid (824 pt square, 100 pt margin)
 
 let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
 let tilePath = CGPath(roundedRect: tile, cornerWidth: 185, cornerHeight: 185, transform: nil)
 cg.saveGState()
-cg.setShadow(offset: CGSize(width: 0, height: 10), blur: 28, color: NSColor.black.withAlphaComponent(0.45).cgColor)
+cg.setShadow(offset: CGSize(width: 0, height: 10), blur: 28, color: NSColor.black.withAlphaComponent(0.35).cgColor)
 cg.addPath(tilePath)
-cg.setFillColor(ink.cgColor)
+cg.setFillColor(slateBottom.cgColor)
 cg.fillPath()
 cg.restoreGState()
-fill(tilePath, with: [inkLight, ink], from: CGPoint(x: 512, y: 100), to: CGPoint(x: 512, y: 924))
+
 cg.saveGState()
 cg.addPath(tilePath)
 cg.clip()
-cg.drawRadialGradient(
-    gradient([signal.withAlphaComponent(0.42), signal.withAlphaComponent(0)], [0, 1]),
-    startCenter: CGPoint(x: 512, y: 470), startRadius: 0,
-    endCenter: CGPoint(x: 512, y: 470), endRadius: 400, options: []
-)
-cg.restoreGState()
-// Thin top highlight so the tile reads as a surface.
-cg.saveGState()
-cg.addPath(tilePath)
-cg.setStrokeColor(NSColor.white.withAlphaComponent(0.08).cgColor)
-cg.setLineWidth(4)
-cg.strokePath()
+cg.drawLinearGradient(gradient([slateTop, slateBottom], [0, 1]), start: p(512, 100), end: p(512, 924), options: [])
+// A soft light behind the bird, like a lamp on paper.
+cg.drawRadialGradient(gradient([ivory.withAlphaComponent(0.10), ivory.withAlphaComponent(0)], [0, 1]),
+                      startCenter: p(520, 470), startRadius: 0, endCenter: p(520, 470), endRadius: 420, options: [])
 cg.restoreGState()
 
-// MARK: Cap geometry (front view)
-
-let bandTop: CGFloat = 548
-let bandBottom: CGFloat = 648
-let bandLeft: CGFloat = 268
-let bandRight: CGFloat = 756
-let sag: CGFloat = 22 // the band and visor curve down at the middle
-
-// Crown: a soft white top that flares wider than the band.
-let crown = CGMutablePath()
-crown.move(to: CGPoint(x: bandLeft, y: bandTop + 4))
-crown.addCurve(to: CGPoint(x: 178, y: 372), control1: CGPoint(x: 236, y: 500), control2: CGPoint(x: 168, y: 430))
-crown.addCurve(to: CGPoint(x: 846, y: 372), control1: CGPoint(x: 300, y: 250), control2: CGPoint(x: 724, y: 250))
-crown.addCurve(to: CGPoint(x: bandRight, y: bandTop + 4), control1: CGPoint(x: 856, y: 430), control2: CGPoint(x: 788, y: 500))
-crown.addQuadCurve(to: CGPoint(x: bandLeft, y: bandTop + 4), control: CGPoint(x: 512, y: bandTop + 4 + sag * 2))
-crown.closeSubpath()
-
-cg.saveGState()
-cg.setShadow(offset: CGSize(width: 0, height: 14), blur: 30, color: NSColor.black.withAlphaComponent(0.55).cgColor)
-cg.addPath(crown)
-cg.setFillColor(paper.cgColor)
-cg.fillPath()
-cg.restoreGState()
-fill(crown, with: [paper, paper, paperShade], from: CGPoint(x: 512, y: 290), to: CGPoint(x: 512, y: bandTop))
-// Crown seam: a faint arc where the top meets the front.
-cg.saveGState()
-let seam = CGMutablePath()
-seam.move(to: CGPoint(x: 214, y: 404))
-seam.addCurve(to: CGPoint(x: 810, y: 404), control1: CGPoint(x: 360, y: 452), control2: CGPoint(x: 664, y: 452))
-cg.addPath(seam)
-cg.setStrokeColor(paperShade.withAlphaComponent(0.9).cgColor)
-cg.setLineWidth(6)
-cg.setLineCap(.round)
-cg.strokePath()
-cg.restoreGState()
-
-// Band: two rows of black and white checks, curved with the cap.
-func bandPath(top: CGFloat, bottom: CGFloat) -> CGPath {
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: bandLeft, y: top))
-    path.addQuadCurve(to: CGPoint(x: bandRight, y: top), control: CGPoint(x: 512, y: top + sag * 2))
-    path.addLine(to: CGPoint(x: bandRight, y: bottom))
-    path.addQuadCurve(to: CGPoint(x: bandLeft, y: bottom), control: CGPoint(x: 512, y: bottom + sag * 2))
-    path.closeSubpath()
-    return path
-}
-let band = bandPath(top: bandTop, bottom: bandBottom)
-cg.saveGState()
-cg.addPath(band)
-cg.clip()
-cg.setFillColor(paper.cgColor)
-cg.fill(CGRect(x: bandLeft, y: bandTop - 10, width: bandRight - bandLeft, height: bandBottom - bandTop + 70))
-let columns = 8
-let checkWidth = (bandRight - bandLeft) / CGFloat(columns)
-let rowHeight = (bandBottom - bandTop) / 2
-// The band's edges are quadratic curves; each check's corners follow them, so the checks bend with the cap.
-func edgeDrop(_ x: CGFloat) -> CGFloat {
-    let t = (x - bandLeft) / (bandRight - bandLeft)
-    return 2 * t * (1 - t) * (sag * 2)
-}
-cg.setFillColor(ink.cgColor)
-for column in 0..<columns {
-    for row in 0..<2 where (column + row) % 2 == 0 {
-        let x0 = bandLeft + CGFloat(column) * checkWidth
-        let x1 = x0 + checkWidth
-        let top = bandTop + CGFloat(row) * rowHeight
-        let bottom = top + rowHeight
-        let check = CGMutablePath()
-        check.move(to: CGPoint(x: x0, y: top + edgeDrop(x0)))
-        check.addQuadCurve(to: CGPoint(x: x1, y: top + edgeDrop(x1)),
-                           control: CGPoint(x: (x0 + x1) / 2, y: top + 2 * edgeDrop((x0 + x1) / 2) - (edgeDrop(x0) + edgeDrop(x1)) / 2))
-        check.addLine(to: CGPoint(x: x1, y: bottom + edgeDrop(x1)))
-        check.addQuadCurve(to: CGPoint(x: x0, y: bottom + edgeDrop(x0)),
-                           control: CGPoint(x: (x0 + x1) / 2, y: bottom + 2 * edgeDrop((x0 + x1) / 2) - (edgeDrop(x0) + edgeDrop(x1)) / 2))
-        check.closeSubpath()
-        cg.addPath(check)
-        cg.fillPath()
-    }
-}
-cg.restoreGState()
-// Thin red piping above the band.
-cg.saveGState()
-let piping = CGMutablePath()
-piping.move(to: CGPoint(x: bandLeft - 4, y: bandTop))
-piping.addQuadCurve(to: CGPoint(x: bandRight + 4, y: bandTop), control: CGPoint(x: 512, y: bandTop + sag * 2))
-cg.addPath(piping)
-cg.setStrokeColor(signal.cgColor)
-cg.setLineWidth(12)
-cg.setLineCap(.round)
-cg.strokePath()
-cg.restoreGState()
-
-// Visor: glossy black, wider than the band, curving down.
-let visor = CGMutablePath()
-visor.move(to: CGPoint(x: bandLeft - 18, y: bandBottom - 6))
-visor.addQuadCurve(to: CGPoint(x: bandRight + 18, y: bandBottom - 6), control: CGPoint(x: 512, y: bandBottom - 6 + sag * 2))
-visor.addCurve(to: CGPoint(x: bandLeft - 18, y: bandBottom - 6), control1: CGPoint(x: 700, y: 790), control2: CGPoint(x: 324, y: 790))
-visor.closeSubpath()
-cg.saveGState()
-cg.setShadow(offset: CGSize(width: 0, height: 12), blur: 24, color: NSColor.black.withAlphaComponent(0.6).cgColor)
-cg.addPath(visor)
-cg.setFillColor(ink.cgColor)
-cg.fillPath()
-cg.restoreGState()
-fill(visor, with: [NSColor(white: 0.30, alpha: 1), ink, NSColor(white: 0.02, alpha: 1)],
-     from: CGPoint(x: 512, y: bandBottom), to: CGPoint(x: 512, y: 760))
-// Shine along the visor.
-cg.saveGState()
-let shine = CGMutablePath()
-shine.move(to: CGPoint(x: 330, y: 690))
-shine.addQuadCurve(to: CGPoint(x: 694, y: 690), control: CGPoint(x: 512, y: 728))
-cg.addPath(shine)
-cg.setStrokeColor(NSColor.white.withAlphaComponent(0.28).cgColor)
-cg.setLineWidth(9)
-cg.setLineCap(.round)
-cg.strokePath()
-cg.restoreGState()
-
-// MARK: Badge: a red shield on the front with two arrows (traffic going both ways).
-
-let badgeCenterX: CGFloat = 512
-let badgeTop: CGFloat = 388
-let badgeWidth: CGFloat = 176
-let badgeHeight: CGFloat = 206
-func shieldPath(inset: CGFloat) -> CGPath {
-    let left = badgeCenterX - badgeWidth / 2 + inset
-    let right = badgeCenterX + badgeWidth / 2 - inset
-    let top = badgeTop + inset
-    let bottom = badgeTop + badgeHeight - inset
-    let shoulder = top + (bottom - top) * 0.42
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: badgeCenterX, y: top))
-    path.addQuadCurve(to: CGPoint(x: right, y: top + 18 - inset * 0.2), control: CGPoint(x: badgeCenterX + 52, y: top + 26))
-    path.addLine(to: CGPoint(x: right, y: shoulder))
-    path.addCurve(to: CGPoint(x: badgeCenterX, y: bottom), control1: CGPoint(x: right, y: shoulder + 70), control2: CGPoint(x: badgeCenterX + 46, y: bottom - 26))
-    path.addCurve(to: CGPoint(x: left, y: shoulder), control1: CGPoint(x: badgeCenterX - 46, y: bottom - 26), control2: CGPoint(x: left, y: shoulder + 70))
-    path.addLine(to: CGPoint(x: left, y: top + 18 - inset * 0.2))
-    path.addQuadCurve(to: CGPoint(x: badgeCenterX, y: top), control: CGPoint(x: badgeCenterX - 52, y: top + 26))
-    path.closeSubpath()
-    return path
-}
-let shieldOuter = shieldPath(inset: 0)
-cg.saveGState()
-cg.setShadow(offset: CGSize(width: 0, height: 8), blur: 16, color: NSColor.black.withAlphaComponent(0.45).cgColor)
-cg.addPath(shieldOuter)
-cg.setFillColor(paper.cgColor)
-cg.fillPath()
-cg.restoreGState()
-let shieldInner = shieldPath(inset: 14)
-fill(shieldInner, with: [signal, signalDark], from: CGPoint(x: 512, y: badgeTop), to: CGPoint(x: 512, y: badgeTop + badgeHeight))
-
-// Arrows: right on top, left below.
-func arrow(y: CGFloat, pointingRight: Bool) {
-    let half: CGFloat = 50
-    let tail = pointingRight ? badgeCenterX - half : badgeCenterX + half
-    let tip = pointingRight ? badgeCenterX + half : badgeCenterX - half
-    let head: CGFloat = pointingRight ? -24 : 24
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: tail, y: y))
-    path.addLine(to: CGPoint(x: tip, y: y))
-    path.move(to: CGPoint(x: tip + head, y: y - 22))
-    path.addLine(to: CGPoint(x: tip, y: y))
-    path.addLine(to: CGPoint(x: tip + head, y: y + 22))
+// Engraved border: one fine ivory line inside the tile.
+if !isSmall {
+    let inset = tile.insetBy(dx: 38, dy: 38)
     cg.saveGState()
-    cg.addPath(path)
-    cg.setStrokeColor(paper.cgColor)
-    cg.setLineWidth(15)
-    cg.setLineCap(.round)
-    cg.setLineJoin(.round)
+    cg.addPath(CGPath(roundedRect: inset, cornerWidth: 150, cornerHeight: 150, transform: nil))
+    cg.setStrokeColor(ivory.withAlphaComponent(0.28).cgColor)
+    cg.setLineWidth(5)
     cg.strokePath()
     cg.restoreGState()
 }
-arrow(y: badgeTop + 76, pointingRight: true)
-arrow(y: badgeTop + 128, pointingRight: false)
+
+// MARK: Pigeon, flying up and to the right
+
+// The drawing below is laid out high; this centres it on the tile.
+cg.translateBy(x: -6, y: 62)
+
+// Far wing, behind the body.
+let farWing = CGMutablePath()
+farWing.move(to: p(600, 505))
+farWing.addCurve(to: p(705, 245), control1: p(610, 420), control2: p(650, 310))
+farWing.addCurve(to: p(735, 225), control1: p(715, 232), control2: p(725, 226))
+farWing.addCurve(to: p(708, 335), control1: p(752, 262), control2: p(735, 305))
+farWing.addCurve(to: p(675, 425), control1: p(698, 365), control2: p(684, 395))
+farWing.addCurve(to: p(650, 505), control1: p(660, 450), control2: p(655, 480))
+farWing.closeSubpath()
+
+// Body: head at the right, round chest, tail fan at the left.
+let body = CGMutablePath()
+body.move(to: p(752, 470))                                                  // brow, at the beak
+body.addCurve(to: p(676, 440), control1: p(748, 432), control2: p(705, 420)) // crown
+body.addCurve(to: p(560, 520), control1: p(645, 462), control2: p(610, 500)) // nape and back
+body.addCurve(to: p(360, 590), control1: p(500, 545), control2: p(420, 565)) // lower back
+body.addLine(to: p(258, 578))                                                // tail, upper edge
+body.addCurve(to: p(232, 690), control1: p(222, 600), control2: p(210, 660)) // tail fan
+body.addLine(to: p(378, 645))                                                // tail, lower edge
+body.addCurve(to: p(620, 645), control1: p(455, 680), control2: p(555, 690)) // belly
+body.addCurve(to: p(746, 505), control1: p(700, 615), control2: p(748, 570)) // chest
+body.addCurve(to: p(752, 470), control1: p(750, 492), control2: p(753, 480)) // throat
+body.closeSubpath()
+
+// Beak.
+let beak = CGMutablePath()
+beak.move(to: p(748, 462))
+beak.addCurve(to: p(800, 482), control1: p(770, 462), control2: p(790, 470))
+beak.addCurve(to: p(749, 492), control1: p(785, 490), control2: p(765, 494))
+beak.closeSubpath()
+
+// Near wing, raised high and swept back, with a scalloped trailing edge for the flight feathers.
+let nearWing = CGMutablePath()
+nearWing.move(to: p(640, 500))
+nearWing.addCurve(to: p(470, 250), control1: p(610, 400), control2: p(550, 310))   // leading edge
+nearWing.addCurve(to: p(330, 170), control1: p(420, 215), control2: p(370, 185))
+nearWing.addCurve(to: p(318, 178), control1: p(322, 168), control2: p(316, 172))   // wing tip
+let scallops: [(CGPoint, CGPoint)] = [                                              // (end, control)
+    (p(372, 250), p(330, 225)),
+    (p(410, 315), p(372, 292)),
+    (p(450, 380), p(410, 360)),
+    (p(492, 445), p(450, 427)),
+    (p(540, 515), p(493, 490)),
+]
+for (end, control) in scallops { nearWing.addQuadCurve(to: end, control: control) }
+nearWing.addCurve(to: p(640, 500), control1: p(580, 530), control2: p(620, 520))
+nearWing.closeSubpath()
+
+// A soft shadow under the whole bird lifts it off the tile.
+let bird = CGMutablePath()
+bird.addPath(farWing)
+bird.addPath(body)
+bird.addPath(beak)
+bird.addPath(nearWing)
+cg.saveGState()
+cg.setShadow(offset: CGSize(width: 0, height: 14), blur: 30, color: NSColor.black.withAlphaComponent(0.28).cgColor)
+cg.addPath(bird)
+cg.setFillColor(ivory.cgColor)
+cg.fillPath()
+cg.restoreGState()
+
+func fill(_ path: CGPath, _ colors: [NSColor], from start: CGPoint, to end: CGPoint) {
+    cg.saveGState()
+    cg.addPath(path)
+    cg.clip()
+    cg.drawLinearGradient(gradient(colors, [0, 1]), start: start, end: end, options: [])
+    cg.restoreGState()
+}
+
+fill(farWing, [ivoryShade, ivoryShade.blended(withFraction: 0.25, of: slateTop)!], from: p(650, 500), to: p(720, 230))
+fill(body, [ivory, ivoryShade], from: p(600, 450), to: p(520, 660))
+fill(beak, [ivoryShade, ivoryShade], from: p(750, 470), to: p(800, 480))
+fill(nearWing, [ivory, ivory.blended(withFraction: 0.08, of: slateTop)!], from: p(600, 500), to: p(340, 180))
+
+// Fine feather lines and the eye, in the tile's ink.
+if !isSmall {
+    let feathers = CGMutablePath()
+    for (start, end) in [(p(540, 470), p(392, 238)), (p(560, 450), p(430, 260)), (p(585, 432), p(480, 290))] {
+        feathers.move(to: start)
+        feathers.addQuadCurve(to: end, control: p((start.x + end.x) / 2 + 18, (start.y + end.y) / 2 + 4))
+    }
+    // Tail feathers.
+    feathers.move(to: p(378, 612))
+    feathers.addLine(to: p(258, 625))
+    feathers.move(to: p(380, 628))
+    feathers.addLine(to: p(250, 662))
+    cg.saveGState()
+    cg.addPath(feathers)
+    cg.setStrokeColor(ink.withAlphaComponent(0.22).cgColor)
+    cg.setLineWidth(6)
+    cg.setLineCap(.round)
+    cg.strokePath()
+    cg.restoreGState()
+}
+
+cg.saveGState()
+cg.setFillColor(ink.cgColor)
+cg.fillEllipse(in: CGRect(x: 708, y: 452, width: 17, height: 17))
+cg.restoreGState()
 
 NSGraphicsContext.restoreGraphicsState()
 guard let png = bitmap.representation(using: .png, properties: [:]) else { fatalError("Could not encode PNG") }

@@ -214,10 +214,11 @@ public struct DeviceDescriptor: Equatable, Sendable {
         return descriptor.detail > 0 ? descriptor : nil
     }
 
-    /// `tvOS 27.2.0`, `iOS/18.0`, `iPadOS 18.1`, `macOS 26.1`.
+    /// `tvOS 27.2.0`, `iOS/18.0`, `iPadOS 18.1`, `macOS 26.1`, but not `MyApp-tvOS/10.0`.
     private static func explicitOS(in ua: String) -> String? {
         for name in ["tvOS", "iPadOS", "iOS", "macOS"] {
-            guard let range = ua.range(of: "\(name)[ /]([0-9]+(?:[._][0-9]+){0,2})", options: .regularExpression) else { continue }
+            // A word of its own: `MyApp-tvOS/10.2` is an app name and version, not the OS.
+            guard let range = ua.range(of: "(?<![A-Za-z0-9_-])\(name)[ /]([0-9]+(?:[._][0-9]+){0,2})", options: .regularExpression) else { continue }
             let match = String(ua[range])
             let version = match.dropFirst(name.count + 1).replacingOccurrences(of: "_", with: ".")
             return "\(name) \(trim(version))"

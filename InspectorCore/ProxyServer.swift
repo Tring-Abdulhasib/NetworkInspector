@@ -18,6 +18,7 @@ public final class ProxyServer: @unchecked Sendable {
     private let localProcesses = LocalProcessResolver()
     private let originsLock = NSLock()
     private var origins: [ObjectIdentifier: LocalOrigin] = [:]
+    private var tunnelAgents: [ObjectIdentifier: String] = [:]
     private let onEvent: @Sendable (TrafficEvent) -> Void
 
     /// Response bodies larger than this are forwarded in full but only this much is kept for display.
@@ -111,6 +112,21 @@ public final class ProxyServer: @unchecked Sendable {
     func origin(of channel: Channel) -> LocalOrigin? {
         originsLock.lock(); defer { originsLock.unlock() }
         return origins[ObjectIdentifier(channel)]
+    }
+
+    /// Remembers the User-Agent sent with a connection's `CONNECT`, for the calls made through that tunnel.
+    func registerTunnelAgent(_ agent: String, of channel: Channel) {
+        let key = ObjectIdentifier(channel)
+        originsLock.lock(); tunnelAgents[key] = agent; originsLock.unlock()
+        channel.closeFuture.whenComplete { [weak self] _ in
+            guard let self else { return }
+            self.originsLock.lock(); self.tunnelAgents[key] = nil; self.originsLock.unlock()
+        }
+    }
+
+    func tunnelAgent(of channel: Channel) -> String? {
+        originsLock.lock(); defer { originsLock.unlock() }
+        return tunnelAgents[ObjectIdentifier(channel)]
     }
 
     private var cachedClientTLSContext: NIOSSLContext?

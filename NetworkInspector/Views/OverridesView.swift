@@ -126,6 +126,9 @@ private struct RuleEditor: View {
                     HStack {
                         Text("Status")
                         TextField("", value: $rule.statusCode, format: .number.grouping(.never)).frame(width: 80)
+                        if !OverrideRule.statusRange.contains(rule.statusCode) {
+                            Text("Use 100–599; this is sent as 500").font(.caption).foregroundStyle(.red)
+                        }
                         Spacer()
                         ForEach([200, 401, 404, 500], id: \.self) { code in
                             Button(String(code)) { rule.statusCode = code }

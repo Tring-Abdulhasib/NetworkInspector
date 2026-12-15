@@ -9,9 +9,11 @@ struct SetupView: View {
     var body: some View {
         Form {
             DevicesSection(model: model)
+            AppleTVInstallSection(model: model)
             MacSection(model: model)
             SimulatorsSection(model: model)
             ProxySection(model: model)
+            AgentsSection(model: model)
             DecryptionSection(model: model)
         }
         .formStyle(.grouped)
@@ -20,6 +22,77 @@ struct SetupView: View {
 }
 
 // MARK: - iPhone & Apple TV
+
+/// Installs the profile on Apple TVs paired with Xcode, with no typing on the TV.
+private struct AppleTVInstallSection: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Section {
+            if model.pairedTVs.isEmpty {
+                Text(model.isLookingUpTVs ? "Looking for paired Apple TVs…" : "No Apple TV is paired with this Mac yet.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(model.pairedTVs) { tv in
+                HStack {
+                    Image(systemName: "appletv")
+                        .foregroundStyle(tv.isReachable ? Color.primary : Color.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(tv.name)
+                        Text([tv.osVersion.map { "tvOS \($0)" }, tv.isReachable ? "awake" : "asleep or unreachable"]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    status(for: tv)
+                    Button("Install Profile") { model.installProfile(on: tv) }
+                        .disabled(model.tvInstallStatus[tv.id] == .installing)
+                        .help(tv.isReachable ? "Install or replace the profile on \(tv.name)"
+                                             : "\(tv.name) looks asleep. Wake it with the remote first; trying anyway is fine.")
+                }
+            }
+            HStack {
+                Button("Refresh") { model.refreshPairedTVs() }
+                    .disabled(model.isLookingUpTVs)
+                Button("Install on All Awake TVs") { model.installProfileOnAwakeTVs() }
+                    .disabled(!model.pairedTVs.contains(where: \.isReachable))
+                if model.isLookingUpTVs { ProgressView().controlSize(.small) }
+            }
+            DisclosureGroup("Pair a new Apple TV (once per TV)") {
+                StepList(steps: [
+                    "On the TV: Settings › Remotes and Devices › Remote App and Devices, and leave it open.",
+                    "On this Mac: Xcode › Window › Devices and Simulators. Pick the TV and enter the code it shows.",
+                    "On the TV, turn on Developer Mode if asked: Settings › Privacy & Security › Developer Mode.",
+                    "Click Refresh above. The TV stays paired: from then on the profile installs from here.",
+                ])
+            }
+        } header: {
+            Text("Apple TV: install without typing")
+        } footer: {
+            Text("Uses Xcode's pairing (xcrun devicectl) to put the same profile on the TV over the network. After the first install, turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { model.refreshPairedTVs() }
+    }
+
+    @ViewBuilder
+    private func status(for tv: PairedAppleTV) -> some View {
+        switch model.tvInstallStatus[tv.id] {
+        case .installing:
+            ProgressView().controlSize(.small)
+        case .installed(let date):
+            Label("Installed \(date.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green).font(.caption)
+        case .failed(let reason):
+            Label("Failed", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange).font(.caption)
+                .help(reason)
+            Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: 260, alignment: .leading)
+        case nil:
+            EmptyView()
+        }
+    }
+}
 
 private struct DevicesSection: View {
     @Bindable var model: AppModel
@@ -78,7 +151,7 @@ private struct DevicesSection: View {
                     "Settings › General › Privacy & Security: highlight Share Apple TV Analytics and press Play/Pause.",
                     "Choose Add Profile and type the address above.",
                     "Install the profile.",
-                    "Settings › General › About › Certificate Trust Settings: turn on the Network Inspector certificate.",
+                    "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate.",
                     "If Add Profile fails with a timeout, the TV can't reach this Mac: use Save Profile… and install the file with Apple Configurator instead."
                 ])
             }
@@ -87,8 +160,8 @@ private struct DevicesSection: View {
                     "Remove any old Charles or proxy profile for the same Wi-Fi first: Settings › General › VPN & Device Management.",
                     "Scan the QR code with the Camera. The page must open in Safari: other browsers only download the file.",
                     "Tap Install profile, then Allow.",
-                    "Settings › General › VPN & Device Management: tap Network Inspector and install it.",
-                    "Settings › General › About › Certificate Trust Settings: turn on the Network Inspector certificate."
+                    "Settings › General › VPN & Device Management: tap Pigeon and install it.",
+                    "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate."
                 ])
             }
         } header: {
@@ -126,7 +199,7 @@ private struct MacSection: View {
         } header: {
             Text("This Mac")
         } footer: {
-            Text("Sets the Mac's HTTP and HTTPS proxy to Network Inspector, and puts your previous settings back when you turn it off or quit. Simulators use the Mac's network, so this also captures them. Apps that copy the proxy when they start (some terminals, command-line tools and Electron apps) keep using it until you restart them.")
+            Text("Sets the Mac's HTTP and HTTPS proxy to Pigeon, and puts your previous settings back when you turn it off or quit. Simulators use the Mac's network, so this also captures them. Apps that copy the proxy when they start (some terminals, command-line tools and Electron apps) keep using it until you restart them.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -201,6 +274,118 @@ private struct ProxySection: View {
             }
         }
         .onAppear { portText = String(model.port) }
+    }
+}
+
+// MARK: - AI agents
+
+/// Turns on the MCP server and shows how to connect Cursor, Claude, VS Code and other agents.
+private struct AgentsSection: View {
+    let model: AppModel
+    @State private var client: Client = .cursor
+    @State private var portText = ""
+
+    enum Client: String, CaseIterable, Identifiable {
+        case cursor = "Cursor", claudeCode = "Claude Code", vscode = "VS Code", claudeDesktop = "Claude Desktop", other = "Other"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { model.isMCPEnabled }, set: { model.setMCPEnabled($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let AI agents use this app (MCP server)")
+                    Text("Agents can read captured calls, wait for new ones, send requests and add overrides. Only apps on this Mac can connect.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let error = model.mcpError {
+                Text(error).foregroundStyle(.red).font(.caption)
+            }
+            HStack {
+                Text("Port")
+                TextField("", text: $portText).frame(width: 80)
+                Button("Apply") {
+                    if let port = Int(portText), (1024...65535).contains(port), port != model.port {
+                        model.setMCPEnabled(model.isMCPEnabled, port: port)
+                    } else {
+                        portText = String(model.mcpPort)
+                    }
+                }
+                Spacer()
+                if model.isMCPEnabled {
+                    Label(model.mcpURL, systemImage: "circle.fill").foregroundStyle(.green).textSelection(.enabled)
+                }
+            }
+            if model.isMCPEnabled {
+                Picker("Connect", selection: $client) {
+                    ForEach(Client.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(where_(client)).font(.caption).foregroundStyle(.secondary)
+                    HStack(alignment: .top) {
+                        Text(snippet(client))
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                        Button("Copy") { Clipboard.copy(snippet(client)) }
+                    }
+                }
+            }
+        } header: {
+            Text("AI Agents")
+        } footer: {
+            Text("Try asking your agent: \"Wait for the next call to /graphql from my app, then tell me what failed.\" ChatGPT connects only to servers on the internet, so it needs a tunnel to this Mac; agents on this Mac connect directly.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { portText = String(model.mcpPort) }
+    }
+
+    private func where_(_ client: Client) -> String {
+        switch client {
+        case .cursor: "Add to ~/.cursor/mcp.json (or Cursor Settings › MCP › Add new server):"
+        case .claudeCode: "Run in Terminal:"
+        case .vscode: "Add to .vscode/mcp.json in your project, or run “MCP: Add Server” from the Command Palette:"
+        case .claudeDesktop: "Add to Claude Desktop's claude_desktop_config.json (Settings › Developer › Edit Config). It needs Node.js:"
+        case .other: "Any client that supports Streamable HTTP can use this URL:"
+        }
+    }
+
+    private func snippet(_ client: Client) -> String {
+        let url = model.mcpURL
+        switch client {
+        case .cursor:
+            return """
+            {
+              "mcpServers": {
+                "pigeon": { "url": "\(url)" }
+              }
+            }
+            """
+        case .claudeCode:
+            return "claude mcp add --transport http pigeon \(url)"
+        case .vscode:
+            return """
+            {
+              "servers": {
+                "pigeon": { "type": "http", "url": "\(url)" }
+              }
+            }
+            """
+        case .claudeDesktop:
+            return """
+            {
+              "mcpServers": {
+                "pigeon": { "command": "npx", "args": ["-y", "mcp-remote", "\(url)"] }
+              }
+            }
+            """
+        case .other:
+            return url
+        }
     }
 }
 

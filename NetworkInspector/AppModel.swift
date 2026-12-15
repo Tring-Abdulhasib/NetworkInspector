@@ -36,6 +36,7 @@ final class AppModel {
         case allTraffic
         case device(String)
         case app(String)
+        case composer
         case overrides
         case setup
     }
@@ -62,6 +63,8 @@ final class AppModel {
     // MARK: Traffic
 
     private(set) var records: [HTTPRecord] = []
+    /// The Composer tab's requests.
+    let composer = ComposerModel(fileURL: AppModel.supportDirectory.appendingPathComponent("composer.json"))
     @ObservationIgnored private var recordIndex: [UUID: Int] = [:]
     var selectedRecordID: UUID?
     var sidebarSelection: SidebarItem? = .allTraffic
@@ -70,6 +73,10 @@ final class AppModel {
     var isRecording = true
     /// Pinned devices, apps, hosts, endpoints and rules, kept at the top of their lists. Saved between launches.
     private(set) var pins: Pins { didSet { pins.save(to: defaults) } }
+    /// Which app made each call. See `AppAttribution`.
+    private(set) var attribution = AppAttribution()
+    /// Apps the user merged into another: app key → the app it belongs to. Saved between launches.
+    private(set) var appMerges: [String: String] { didSet { defaults.set(appMerges, forKey: "appMerges") } }
     /// Show only calls to pinned hosts and endpoints.
     var showPinnedOnly = false
     var trafficLayout: TrafficLayout { didSet { defaults.set(trafficLayout.rawValue, forKey: "trafficLayout") } }
@@ -80,6 +87,15 @@ final class AppModel {
 
     var rules: [OverrideRule] { didSet { overrideStore.rules = rules } }
     var selectedRuleID: UUID?
+
+    // MARK: MCP server for AI agents
+
+    /// Off by default; when on, agents on this Mac can read traffic, send requests and add overrides.
+    private(set) var isMCPEnabled = false
+    private(set) var mcpPort = 9091
+    private(set) var mcpError: String?
+    @ObservationIgnored private var mcpServer: MCPServer?
+    var mcpURL: String { "http://127.0.0.1:\(mcpPort)/mcp" }
 
     // MARK: Setup
 
@@ -133,6 +149,7 @@ final class AppModel {
         hideNoise = defaults.bool(forKey: "hideNoise")
         trafficLayout = TrafficLayout(rawValue: defaults.string(forKey: "trafficLayout") ?? "") ?? .byHost
         pins = Pins.load(from: defaults)
+        appMerges = defaults.dictionary(forKey: "appMerges") as? [String: String] ?? [:]
         autoSetupSimulators = defaults.bool(forKey: "autoSetupSimulators")
         includeWiFi = defaults.bool(forKey: "includeWiFi")
         let savedWiFi = defaults.string(forKey: "wifiName") ?? NetworkInfo.currentSSID() ?? ""
@@ -140,6 +157,7 @@ final class AppModel {
         useBonjourName = defaults.bool(forKey: "useBonjourName")
         excludedHostsText = defaults.string(forKey: "excludedHosts") ?? ""
         rules = overrideStore.rules
+        mcpPort = defaults.object(forKey: "mcpPort") as? Int ?? 9091
         wifiPassword = WiFiPasswordStore.load(ssid: savedWiFi)
 
         let buffer = eventBuffer
@@ -162,6 +180,7 @@ final class AppModel {
         isMacTrusted = MacTrust.isTrusted(certificateDER: certificateAuthority.der)
         refreshNetwork()
         startProxy()
+        if defaults.bool(forKey: "mcpEnabled") { setMCPEnabled(true) }
 
         timers.append(Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.drainEvents() }
@@ -176,6 +195,28 @@ final class AppModel {
     func shutdown() {
         try? systemProxy.disable(port: port)
         server.stop()
+        mcpServer?.stop()
+    }
+
+    func setMCPEnabled(_ enabled: Bool, port newPort: Int? = nil) {
+        mcpServer?.stop()
+        if let newPort { mcpPort = newPort; defaults.set(newPort, forKey: "mcpPort") }
+        defaults.set(enabled, forKey: "mcpEnabled")
+        guard enabled else {
+            isMCPEnabled = false
+            mcpError = nil
+            return
+        }
+        let mcp = mcpServer ?? MCPServer(provider: InspectorMCPTools(model: self))
+        mcpServer = mcp
+        do {
+            try mcp.start(port: mcpPort)
+            isMCPEnabled = true
+            mcpError = nil
+        } catch {
+            isMCPEnabled = false
+            mcpError = "Could not listen on port \(mcpPort): \(error.localizedDescription)"
+        }
     }
 
     func startProxy() {
@@ -223,6 +264,10 @@ final class AppModel {
                 recordIndex[record.id] = records.count
                 records.append(record)
                 learnDevice(from: record)
+                attribution.add(id: record.id, device: DeviceName.group(for: record), date: record.startedAt,
+                                localApp: Self.localAppName(of: record),
+                                tunnelAgent: record.tunnelUserAgent.flatMap(AgentIdentity.parse(userAgent:)),
+                                agent: record.agentIdentity)
             case .updated(let record):
                 if let index = recordIndex[record.id], index < records.count, records[index].id == record.id {
                     records[index] = record
@@ -242,6 +287,7 @@ final class AppModel {
     func clearTraffic() {
         records.removeAll()
         recordIndex.removeAll()
+        attribution.reset()
         selectedRecordID = nil
     }
 
@@ -255,7 +301,7 @@ final class AppModel {
         return records.filter { record in
             switch sidebarSelection {
             case .device(let group): if DeviceName.group(for: record) != group { return false }
-            case .app(let name): if record.clientApp != name { return false }
+            case .app(let key): if appKey(for: record) != key { return false }
             default: break
             }
             if hideNoise, NoiseFilter.isNoise(record) { return false }
@@ -307,11 +353,62 @@ final class AppModel {
         expandedHosts.insert(baseURL)
     }
 
+    /// Opens a captured call in a new Composer tab, to edit and resend it.
+    func openInComposer(_ record: HTTPRecord) {
+        composer.open(record)
+        sidebarSelection = .composer
+    }
+
+    // MARK: - Apple TV install over Xcode's pairing
+
+    enum TVInstallStatus: Equatable {
+        case installing
+        case installed(Date)
+        case failed(String)
+    }
+
+    /// Apple TVs paired with this Mac's Xcode, which can take the profile without anyone typing on them.
+    private(set) var pairedTVs: [PairedAppleTV] = []
+    private(set) var isLookingUpTVs = false
+    private(set) var tvInstallStatus: [String: TVInstallStatus] = [:]
+
+    func refreshPairedTVs() {
+        guard !isLookingUpTVs else { return }
+        isLookingUpTVs = true
+        Task.detached {
+            let tvs = AppleTVInstaller.pairedAppleTVs()
+            await MainActor.run { [weak self] in
+                self?.pairedTVs = tvs
+                self?.isLookingUpTVs = false
+            }
+        }
+    }
+
+    func installProfile(on tv: PairedAppleTV) {
+        guard tvInstallStatus[tv.id] != .installing,
+              let profile = profileSnapshot.buildProfile(certificateDER: certificateAuthority.der) else { return }
+        tvInstallStatus[tv.id] = .installing
+        Task.detached {
+            let outcome = AppleTVInstaller.install(profile: profile, on: tv)
+            await MainActor.run { [weak self] in
+                switch outcome {
+                case .installed: self?.tvInstallStatus[tv.id] = .installed(Date())
+                case .failed(let reason): self?.tvInstallStatus[tv.id] = .failed(reason)
+                }
+            }
+        }
+    }
+
+    /// Installs on every awake paired TV at once.
+    func installProfileOnAwakeTVs() {
+        for tv in pairedTVs where tv.isReachable { installProfile(on: tv) }
+    }
+
     /// Saves the profile as a file, for installing with Apple Configurator when a device can't download it.
     func saveProfileToFile() {
         guard let data = profileSnapshot.buildProfile(certificateDER: certificateAuthority.der) else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Network Inspector.mobileconfig"
+        panel.nameFieldStringValue = "Pigeon.mobileconfig"
         panel.allowedContentTypes = [UTType(filenameExtension: "mobileconfig") ?? .data]
         panel.message = "Install it with Apple Configurator: select the device, then Add › Profiles."
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -427,13 +524,96 @@ final class AppModel {
         }
     }
 
-    /// Apps seen so far (from the User-Agent), busiest first.
-    var apps: [(name: String, count: Int)] {
-        let groups = Dictionary(grouping: records.compactMap(\.clientApp), by: { $0 })
-        let all = groups.map { (name: $0.key, count: $0.value.count) }.sorted { $0.count > $1.count }
-        let pinned = all.filter { pins.contains(.app, $0.name) }
-        let busiest = all.filter { !pins.contains(.app, $0.name) }.prefix(15)
+    // MARK: - Apps
+
+    struct AppEntry: Identifiable, Equatable {
+        /// The app's key, after the user's merges.
+        let id: String
+        let name: String
+        let count: Int
+        /// Bundle ID and the helpers and names grouped into it, for the row's second line and tooltip.
+        let detail: String?
+        let isSystem: Bool
+        /// Keys the user merged into this app.
+        let merged: [String]
+    }
+
+    /// The app a key belongs to after the user's merges.
+    func resolvedAppKey(_ key: String) -> String {
+        var current = key
+        var seen: Set<String> = []
+        while let next = appMerges[current], seen.insert(current).inserted { current = next }
+        return current
+    }
+
+    func appKey(for record: HTTPRecord) -> String? {
+        attribution.assignments[record.id].map { resolvedAppKey($0.appKey) }
+    }
+
+    func appName(forKey key: String) -> String {
+        attribution.apps[key]?.displayName ?? key
+    }
+
+    /// "MyApp", or "MyApp · VLBeacon SDK" for a helper's call.
+    func appLabel(for record: HTTPRecord) -> String? {
+        guard let assignment = attribution.assignments[record.id] else { return nil }
+        let name = appName(forKey: resolvedAppKey(assignment.appKey))
+        guard let helper = assignment.helper, assignment.method != .helperAlone else { return name }
+        return "\(name) · \(helper)"
+    }
+
+    /// How the app of a call was found, for the detail view's tooltip.
+    func appExplanation(for record: HTTPRecord) -> String? {
+        guard let assignment = attribution.assignments[record.id] else { return nil }
+        var text = "App found from \(assignment.method.rawValue)."
+        if appMerges[assignment.appKey] != nil { text += " Merged by you into \(appName(forKey: resolvedAppKey(assignment.appKey)))." }
+        return text
+    }
+
+    /// Apps seen so far, busiest first; pinned apps first and always listed.
+    var apps: [AppEntry] {
+        var counts: [String: Int] = [:]
+        for record in records { if let key = appKey(for: record) { counts[key, default: 0] += 1 } }
+        let all = counts.map { key, count in appEntry(key: key, count: count) }
+            .sorted { ($0.isSystem ? 1 : 0, -$0.count, $0.name) < ($1.isSystem ? 1 : 0, -$1.count, $1.name) }
+        let pinned = all.filter { pins.contains(.app, $0.id) }
+        let busiest = all.filter { !pins.contains(.app, $0.id) }.prefix(15)
         return pinned + busiest
+    }
+
+    private func appEntry(key: String, count: Int) -> AppEntry {
+        let merged = appMerges.keys.filter { $0 != key && resolvedAppKey($0) == key }.sorted()
+        let members = [key] + merged
+        let infos = members.compactMap { attribution.apps[$0] }
+        let ownName = appName(forKey: key)
+        var parts: [String] = []
+        if let bundleID = infos.flatMap(\.bundleIDs).sorted().first { parts.append(bundleID) }
+        let otherNames = Set(infos.flatMap { $0.names.keys } + merged.map(appName(forKey:))).subtracting([ownName]).sorted()
+        let helpers = Set(infos.flatMap(\.helpers)).sorted()
+        if !otherNames.isEmpty { parts.append("also " + otherNames.joined(separator: ", ")) }
+        if !helpers.isEmpty { parts.append("via " + helpers.joined(separator: ", ")) }
+        return AppEntry(id: key, name: ownName, count: count, detail: parts.isEmpty ? nil : parts.joined(separator: " · "),
+                        isSystem: attribution.apps[key]?.isSystem ?? false, merged: merged)
+    }
+
+    /// Treats one app's calls as another's, for names the automatic grouping can't tell belong together.
+    func mergeApp(_ key: String, into target: String) {
+        guard key != target, resolvedAppKey(target) != key else { return }
+        appMerges[key] = target
+        if case .app(let selected) = sidebarSelection, selected == key { sidebarSelection = .app(resolvedAppKey(target)) }
+    }
+
+    /// Undoes the user's merges into this app.
+    func separateMergedApps(from key: String) {
+        for member in appMerges.keys where resolvedAppKey(member) == key { appMerges[member] = nil }
+    }
+
+    private static func localAppName(of record: HTTPRecord) -> String? {
+        switch record.localOrigin {
+        case .simulator(_, let app): app
+        case .mac(let app): app
+        default: nil
+        }
     }
 
     // MARK: - Pins
@@ -511,7 +691,7 @@ final class AppModel {
                             try MacTrust.trust(certificateDER: der)
                             server.clearPinnedHosts()
                         } catch {
-                            throw NSError(domain: "NetworkInspector", code: 1, userInfo: [
+                            throw NSError(domain: "Pigeon", code: 1, userInfo: [
                                 NSLocalizedDescriptionKey: "Capture stays off until this Mac trusts the certificate (\(error.localizedDescription))."
                             ])
                         }

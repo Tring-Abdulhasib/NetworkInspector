@@ -7,7 +7,7 @@ struct NetworkInspectorApp: App {
     @State private var model = AppModel.shared
 
     var body: some Scene {
-        Window("Network Inspector", id: "main") {
+        Window("Pigeon", id: "main") {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1080, minHeight: 640)
