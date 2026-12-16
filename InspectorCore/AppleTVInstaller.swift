@@ -17,11 +17,14 @@ public struct PairedAppleTV: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Installs the configuration profile on Apple TVs over Xcode's existing pairing, with
+/// Sends the configuration profile to Apple TVs over Xcode's existing pairing, with
 /// `xcrun devicectl device profile install`. No typing on the TV, no Apple Configurator, no erase.
+/// devicectl only accepts a signed profile (a CMS envelope), and the TV still asks for one confirmation:
+/// the profile waits in its Settings until someone selects it there.
 public enum AppleTVInstaller {
     public enum Outcome: Equatable, Sendable {
-        case installed
+        /// On the TV, waiting to be selected in Settings.
+        case sent
         case failed(String)
     }
 
@@ -58,20 +61,50 @@ public enum AppleTVInstaller {
         return tvs.sorted { ($0.isReachable ? 0 : 1, $0.name.lowercased()) < ($1.isReachable ? 0 : 1, $1.name.lowercased()) }
     }
 
-    /// Installs (or replaces) the profile on one TV. Takes a few seconds; call it off the main thread.
-    public static func install(profile: Data, on tv: PairedAppleTV, timeout: Int = 60) -> Outcome {
-        let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Pigeon-\(UUID().uuidString).mobileconfig")
-        defer { try? FileManager.default.removeItem(at: file) }
+    /// Signs the profile and sends it (replacing an older copy) to one TV. Takes a few seconds; call it off
+    /// the main thread. `certificate` and `key` are the root CA's PEM files.
+    public static func install(profile: Data, on tv: PairedAppleTV, certificate: URL, key: URL, timeout: Int = 60) -> Outcome {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Pigeon-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let signed = directory.appendingPathComponent("Pigeon.mobileconfig")
         do {
-            try profile.write(to: file, options: .atomic)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try sign(profile, certificate: certificate, key: key).write(to: signed, options: .atomic)
         } catch {
-            return .failed("Couldn't write the profile: \(error.localizedDescription)")
+            return .failed(error.localizedDescription)
         }
         let result = Shell.run("/usr/bin/xcrun", [
-            "devicectl", "device", "profile", "install", "--device", tv.id, "--timeout", String(timeout), file.path,
+            "devicectl", "device", "profile", "install", "--device", tv.id, "--type", "configuration",
+            "--timeout", String(timeout), signed.path,
         ])
-        return result.succeeded ? .installed : .failed(explain(result.stderr + result.stdout))
+        return result.succeeded ? .sent : .failed(explain(result.stderr + result.stdout))
+    }
+
+    struct SigningError: LocalizedError {
+        var reason: String
+        var errorDescription: String? { "Couldn't sign the profile: \(reason)" }
+    }
+
+    /// The profile wrapped in a CMS envelope signed by the root CA.
+    public static func sign(_ profile: Data, certificate: URL, key: URL) throws -> Data {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Pigeon-sign-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let input = directory.appendingPathComponent("unsigned.mobileconfig")
+        let output = directory.appendingPathComponent("signed.mobileconfig")
+        try profile.write(to: input, options: .atomic)
+        let result = Shell.run("/usr/bin/openssl", signArguments(input: input, output: output, certificate: certificate, key: key))
+        guard result.succeeded, let signed = try? Data(contentsOf: output), !signed.isEmpty else {
+            throw SigningError(reason: result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return signed
+    }
+
+    /// `openssl smime` arguments that wrap the profile in a CMS envelope signed by the root CA, the form
+    /// devicectl requires. The profile stays inside (`-nodetach`), as in profiles Apple Configurator signs.
+    static func signArguments(input: URL, output: URL, certificate: URL, key: URL) -> [String] {
+        ["smime", "-sign", "-binary", "-nodetach", "-outform", "der",
+         "-in", input.path, "-out", output.path, "-signer", certificate.path, "-inkey", key.path]
     }
 
     /// Turns devicectl's errors into what to do about them.
@@ -86,8 +119,22 @@ public enum AppleTVInstaller {
         if output.contains("Can't Add Profile") || output.contains("already") && output.contains("Wi-Fi") {
             return "An older profile for the same Wi-Fi blocks this one. Remove it in Settings › General › Privacy & Security › Profiles."
         }
-        let line = output.split(separator: "\n").first { $0.contains("ERROR") || $0.contains("rror") }
-        return line.map { $0.replacingOccurrences(of: "ERROR: ", with: "").trimmingCharacters(in: .whitespaces) }
-            ?? "devicectl couldn't install the profile."
+        if output.contains("CMS/PKCS#7 envelope") {
+            return "The TV only takes a signed profile, and this one isn't signed."
+        }
+        // devicectl puts a heading such as "Profile validation failed:" first and the reason on the next line.
+        let lines = output.split(separator: "\n").map {
+            $0.replacingOccurrences(of: "ERROR: ", with: "").trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty && !$0.hasPrefix("---") }
+        guard let index = lines.firstIndex(where: { $0.localizedCaseInsensitiveContains("error") || $0.hasSuffix(":") })
+        else { return "devicectl couldn't install the profile." }
+        let heading = lines[index]
+        guard heading.hasSuffix(":"), index + 1 < lines.count else { return Self.withoutCode(heading) }
+        return heading + " " + Self.withoutCode(lines[index + 1])
+    }
+
+    /// "Something failed. (com.apple.dt.CoreDeviceError error 22104 (0x5658))" → "Something failed."
+    static func withoutCode(_ line: String) -> String {
+        line.replacingOccurrences(of: #"\s*\([^()]*error[^()]*(\([^()]*\))?\)\s*$"#, with: "", options: .regularExpression)
     }
 }

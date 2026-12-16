@@ -63,13 +63,13 @@ private struct AppleTVInstallSection: View {
                     "On the TV: Settings › Remotes and Devices › Remote App and Devices, and leave it open.",
                     "On this Mac: Xcode › Window › Devices and Simulators. Pick the TV and enter the code it shows.",
                     "On the TV, turn on Developer Mode if asked: Settings › Privacy & Security › Developer Mode.",
-                    "Click Refresh above. The TV stays paired: from then on the profile installs from here.",
+                    "Click Refresh above. The TV stays paired: from then on the profile is sent from here.",
                 ])
             }
         } header: {
             Text("Apple TV: install without typing")
         } footer: {
-            Text("Uses Xcode's pairing (xcrun devicectl) to put the same profile on the TV over the network. After the first install, turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked.")
+            Text("Uses Xcode's pairing (xcrun devicectl) to send the same profile, signed, to the TV over the network. tvOS still asks for one confirmation: open Settings on the TV and select the Pigeon profile. Then turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear { model.refreshPairedTVs() }
@@ -80,9 +80,11 @@ private struct AppleTVInstallSection: View {
         switch model.tvInstallStatus[tv.id] {
         case .installing:
             ProgressView().controlSize(.small)
-        case .installed(let date):
-            Label("Installed \(date.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle.fill")
+        case .sent(let date):
+            Label("Sent \(date.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green).font(.caption)
+            Text("On the TV, open Settings and select the Pigeon profile to install it.")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: 260, alignment: .leading)
         case .failed(let reason):
             Label("Failed", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange).font(.caption)

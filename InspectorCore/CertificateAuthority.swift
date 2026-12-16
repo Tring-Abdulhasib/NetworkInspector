@@ -28,6 +28,8 @@ public final class CertificateAuthority: @unchecked Sendable {
     public let der: [UInt8]
     /// Where the PEM file lives on disk (used by `simctl` and `security`).
     public let certificateURL: URL
+    /// The private key's PEM file, readable only by this user. Used to sign profiles for `devicectl`.
+    public let keyURL: URL
 
     /// Loads the authority from `directory`, creating it there if it does not exist yet.
     public init(directory: URL) throws {
@@ -54,6 +56,7 @@ public final class CertificateAuthority: @unchecked Sendable {
         try serializer.serialize(certificate)
         der = serializer.serializedBytes
         certificateURL = certURL
+        self.keyURL = keyURL
         leafNIOKey = try NIOSSLPrivateKey(bytes: Array(leafKey.pemRepresentation.utf8), format: .pem)
     }
 

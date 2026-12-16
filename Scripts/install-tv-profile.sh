@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Installs Pigeon's profile on Apple TVs paired with this Mac's Xcode, with no typing on the TV.
+# Sends Pigeon's profile, signed, to Apple TVs paired with this Mac's Xcode, with no typing on the TV.
+# tvOS still asks for one confirmation: open Settings on the TV and select the Pigeon profile.
 #
 #   Scripts/install-tv-profile.sh                 # every awake paired Apple TV
 #   Scripts/install-tv-profile.sh "Living Room"   # only the TVs named (as in Xcode's device list)
@@ -30,8 +31,17 @@ if [[ "${1:-}" == "--list" ]]; then
     exit 0
 fi
 
-if ! curl -sf --noproxy '*' -m 5 -o "$WORK/Pigeon.mobileconfig" "http://127.0.0.1:$PORT/profile"; then
+if ! curl -sf --noproxy '*' -m 5 -o "$WORK/unsigned.mobileconfig" "http://127.0.0.1:$PORT/profile"; then
     echo "Pigeon isn't running on port $PORT. Open it first." >&2
+    exit 1
+fi
+
+# devicectl only takes a signed profile: sign it with Pigeon's root certificate.
+CA="$HOME/Library/Application Support/NetworkInspector"
+if ! /usr/bin/openssl smime -sign -binary -nodetach -outform der -in "$WORK/unsigned.mobileconfig" \
+        -out "$WORK/Pigeon.mobileconfig" -signer "$CA/ca-cert.pem" -inkey "$CA/ca-key.pem" 2>"$WORK/sign.log"; then
+    echo "Couldn't sign the profile:" >&2
+    sed 's/^/  /' "$WORK/sign.log" >&2
     exit 1
 fi
 
@@ -47,16 +57,16 @@ while IFS=$'\t' read -r id name state os; do
         continue
     fi
     targets=$((targets + 1))
-    echo -n "Installing on $name (tvOS $os)… "
-    if out=$(xcrun devicectl device profile install --device "$id" --timeout 60 "$WORK/Pigeon.mobileconfig" 2>&1); then
-        echo "done"
+    echo -n "Sending to $name (tvOS $os)… "
+    if out=$(xcrun devicectl device profile install --device "$id" --type configuration --timeout 60 "$WORK/Pigeon.mobileconfig" 2>&1); then
+        echo "sent. On the TV, open Settings and select the Pigeon profile to install it."
     else
         failures=$((failures + 1))
         echo "failed"
         if [[ "$out" == *4016* || "$out" == *"usage assertion"* ]]; then
             echo "  The TV is asleep or can't be reached. Wake it with the remote and try again."
         else
-            echo "$out" | grep -m1 -i "error" | sed 's/^/  /'
+            echo "$out" | grep -v -- '----' | grep -m2 -iE "error|failed|invalid" | sed 's/^ *ERROR: //; s/^ */  /'
         fi
     fi
 done < "$WORK/tvs.tsv"

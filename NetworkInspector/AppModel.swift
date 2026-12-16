@@ -363,7 +363,8 @@ final class AppModel {
 
     enum TVInstallStatus: Equatable {
         case installing
-        case installed(Date)
+        /// The profile is on the TV, waiting to be selected in its Settings.
+        case sent(Date)
         case failed(String)
     }
 
@@ -388,11 +389,13 @@ final class AppModel {
         guard tvInstallStatus[tv.id] != .installing,
               let profile = profileSnapshot.buildProfile(certificateDER: certificateAuthority.der) else { return }
         tvInstallStatus[tv.id] = .installing
+        let certificate = certificateAuthority.certificateURL
+        let key = certificateAuthority.keyURL
         Task.detached {
-            let outcome = AppleTVInstaller.install(profile: profile, on: tv)
+            let outcome = AppleTVInstaller.install(profile: profile, on: tv, certificate: certificate, key: key)
             await MainActor.run { [weak self] in
                 switch outcome {
-                case .installed: self?.tvInstallStatus[tv.id] = .installed(Date())
+                case .sent: self?.tvInstallStatus[tv.id] = .sent(Date())
                 case .failed(let reason): self?.tvInstallStatus[tv.id] = .failed(reason)
                 }
             }

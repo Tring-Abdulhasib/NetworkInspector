@@ -782,6 +782,42 @@ final class AppleTVInstallerTests: XCTestCase {
         let message = AppleTVInstaller.explain("ERROR: The device is not able to fulfill the requested usage assertion requirements. (com.apple.dt.CoreDeviceError error 4016 (0xFB0))")
         XCTAssertTrue(message.contains("asleep"))
     }
+
+    func testValidationErrorShowsTheReasonLine() {
+        let output = """
+        ERROR: Profile validation failed:
+               The profile has no payloads. (com.apple.dt.CoreDeviceError error 22104 (0x5658))
+               ----------------------------------------
+                   The operation couldn't be completed. (OSStatus error -25257.)
+        """
+        XCTAssertEqual(AppleTVInstaller.explain(output), "Profile validation failed: The profile has no payloads.")
+        XCTAssertEqual(AppleTVInstaller.explain("ERROR: The provisioning profile CMS/PKCS#7 envelope is invalid."),
+                       "The TV only takes a signed profile, and this one isn't signed.")
+    }
+
+    /// devicectl rejects unsigned profiles; signing must wrap the profile so it can be read back out.
+    func testSignedProfileWrapsTheOriginal() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ca-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let authority = try CertificateAuthority(directory: directory)
+        let profile = Data("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>".utf8)
+
+        let signed = try AppleTVInstaller.sign(profile, certificate: authority.certificateURL, key: authority.keyURL)
+        XCTAssertEqual(signed.first, 0x30, "a DER SEQUENCE, as CMS is")
+
+        let file = directory.appendingPathComponent("signed.der")
+        try signed.write(to: file)
+        let out = directory.appendingPathComponent("content.plist")
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        verify.arguments = ["smime", "-verify", "-noverify", "-inform", "der", "-in", file.path, "-out", out.path]
+        verify.standardError = FileHandle.nullDevice
+        try verify.run()
+        verify.waitUntilExit()
+        XCTAssertEqual(verify.terminationStatus, 0)
+        XCTAssertEqual(try Data(contentsOf: out), profile)
+    }
 }
 
 final class CurlParserTests: XCTestCase {
