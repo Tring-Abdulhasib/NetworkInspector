@@ -759,8 +759,23 @@ private struct CallList: View {
         let items = items(shown: shown)
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Segmented(options: AppModel.TrafficLayout.allCases.map { ($0.rawValue, $0) }, selection: $model.trafficLayout)
-                    .help("Calls in the order they happened, or grouped by base URL")
+                Group {
+                    let picker = Picker("Traffic layout", selection: $model.trafficLayout) {
+                        ForEach(AppModel.TrafficLayout.allCases, id: \.self) { layout in
+                            Text(layout.rawValue).tag(layout)
+                        }
+                    }
+                    let segmented = picker.pickerStyle(.segmented).tint(Theme.accent)
+                    if #available(macOS 27, *) {
+                        picker.pickerStyle(.tabs)
+                    } else {
+                        segmented
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help("Calls in the order they happened, or grouped by base URL")
                 Chip(title: "Pinned only", isOn: $model.showPinnedOnly, help: "Show only calls to pinned hosts and endpoints")
                 Chip(title: "Hide noise", isOn: $model.hideNoise, help: "Hide analytics, ads, images, fonts and video segments")
                 Spacer(minLength: 4)

@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "5A5D5CCC99A80057A3F7632F"
-               BuildableName = "NetworkInspector.app"
+               BuildableName = "Pigeon.app"
                BlueprintName = "NetworkInspector"
                ReferencedContainer = "container:NetworkInspector.xcodeproj">
             </BuildableReference>
@@ -72,7 +72,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "5A5D5CCC99A80057A3F7632F"
-            BuildableName = "NetworkInspector.app"
+            BuildableName = "Pigeon.app"
             BlueprintName = "NetworkInspector"
             ReferencedContainer = "container:NetworkInspector.xcodeproj">
          </BuildableReference>
@@ -89,7 +89,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "5A5D5CCC99A80057A3F7632F"
-            BuildableName = "NetworkInspector.app"
+            BuildableName = "Pigeon.app"
             BlueprintName = "NetworkInspector"
             ReferencedContainer = "container:NetworkInspector.xcodeproj">
          </BuildableReference>

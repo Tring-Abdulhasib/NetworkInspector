@@ -54,7 +54,7 @@ private struct Rail: View {
             ProxyStatus()
         }
         .padding(.bottom, 12)
-        .frame(width: 68)
+        .frame(width: 76)
         .frame(maxHeight: .infinity)
         .background(Theme.rail)
     }

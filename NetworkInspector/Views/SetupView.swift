@@ -366,7 +366,7 @@ private struct SimulatorsSection: View {
                 }
             }
             if !model.isCapturingMac {
-                PanelNote("Turn on Capture this Mac's traffic so simulator calls go through the proxy.", color: Theme.warn)
+                PanelNote("Turn on Capture this Mac's traffic so simulator calls go through the proxy.", color: Theme.bad)
             }
         }
     }
@@ -375,6 +375,7 @@ private struct SimulatorsSection: View {
 // MARK: - iPhone & Apple TV profile
 
 private struct DevicesSection: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: AppModel
 
     var body: some View {
@@ -383,7 +384,8 @@ private struct DevicesSection: View {
                 PanelNote("Devices set up with \(old) need the profile again: the Mac's address is now \(model.proxyHost).", color: Theme.warn)
             }
             HStack(alignment: .top, spacing: 16) {
-                if let qr = QRCode.image(for: model.iPhoneSetupURL, logo: NSApp.applicationIconImage) {
+                if let qr = QRCode.image(for: model.iPhoneSetupURL, logo: NSApp.applicationIconImage,
+                                         colorScheme: colorScheme) {
                     VStack(spacing: 4) {
                         Image(nsImage: qr)
                             .interpolation(.high)
@@ -683,10 +685,9 @@ private struct StepList: View {
 }
 
 private enum QRCode {
-    private static let ink = NSColor(hex: 0x2B3340)
     private static let imageContext = CIContext()
 
-    static func image(for text: String, logo: NSImage) -> NSImage? {
+    static func image(for text: String, logo: NSImage, colorScheme: ColorScheme) -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "H"
@@ -708,14 +709,15 @@ private enum QRCode {
         guard let canvas = CGContext(data: nil, width: imageSide, height: imageSide,
                                      bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        canvas.setFillColor(CGColor.white)
+        let (foreground, background): (NSColor, NSColor) = colorScheme == .dark ? (.white, .black) : (.black, .white)
+        canvas.setFillColor(background.cgColor)
         canvas.fill(CGRect(x: 0, y: 0, width: imageSide, height: imageSide))
         canvas.scaleBy(x: CGFloat(pixelsPerModule), y: CGFloat(pixelsPerModule))
 
         let outlineInset = CGFloat(margin) / 2
         let outline = CGRect(x: 0, y: 0, width: sideInModules, height: sideInModules)
             .insetBy(dx: outlineInset, dy: outlineInset)
-        canvas.setStrokeColor(ink.withAlphaComponent(0.85).cgColor)
+        canvas.setStrokeColor(foreground.withAlphaComponent(0.85).cgColor)
         canvas.setLineWidth(0.5)
         canvas.addPath(CGPath(roundedRect: outline, cornerWidth: 2, cornerHeight: 2, transform: nil))
         canvas.strokePath()
@@ -728,7 +730,7 @@ private enum QRCode {
             CGRect(origin: $0, size: CGSize(width: finderSize, height: finderSize))
         }
 
-        canvas.setFillColor(ink.cgColor)
+        canvas.setFillColor(foreground.cgColor)
         for row in 0..<moduleCount {
             for column in 0..<moduleCount where pixels[(row * moduleCount + column) * 4] < 128 {
                 let module = CGRect(x: column, y: moduleCount - 1 - row, width: 1, height: 1)
@@ -750,7 +752,7 @@ private enum QRCode {
             let logoSide = min(CGFloat(moduleCount) * 0.24, 11)
             let origin = (CGFloat(moduleCount) - logoSide) / 2
             let badge = CGRect(x: origin, y: origin, width: logoSide, height: logoSide)
-            canvas.setFillColor(CGColor.white)
+            canvas.setFillColor(background.cgColor)
             canvas.addPath(CGPath(roundedRect: badge, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
             canvas.fillPath()
             canvas.interpolationQuality = .high
