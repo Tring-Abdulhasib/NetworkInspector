@@ -383,14 +383,14 @@ private struct DevicesSection: View {
                 PanelNote("Devices set up with \(old) need the profile again: the Mac's address is now \(model.proxyHost).", color: Theme.warn)
             }
             HStack(alignment: .top, spacing: 16) {
-                if let qr = QRCode.image(for: model.iPhoneSetupURL) {
+                if let qr = QRCode.image(for: model.iPhoneSetupURL, logo: NSApp.applicationIconImage) {
                     VStack(spacing: 4) {
                         Image(nsImage: qr)
-                            .interpolation(.none)
+                            .interpolation(.high)
                             .resizable()
-                            .frame(width: 130, height: 130)
-                            .padding(6)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
+                            .frame(width: 164, height: 164)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .accessibilityLabel("iPhone setup QR code")
                         Text("iPhone: scan, open in Safari").font(.system(size: 11)).foregroundStyle(Theme.text2)
                     }
                     .help(model.iPhoneSetupURL)
@@ -682,13 +682,82 @@ private struct StepList: View {
     }
 }
 
-enum QRCode {
-    static func image(for text: String) -> NSImage? {
+private enum QRCode {
+    private static let ink = NSColor(hex: 0x2B3340)
+    private static let imageContext = CIContext()
+
+    static func image(for text: String, logo: NSImage) -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
-              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: output.extent.width, height: output.extent.height))
+        filter.correctionLevel = "H"
+        guard let output = filter.outputImage else { return nil }
+
+        // Replace Core Image's one-module border with the card's own margin.
+        let symbol = output.extent.insetBy(dx: 1, dy: 1)
+        let moduleCount = Int(symbol.width)
+        var pixels = [UInt8](repeating: 255, count: moduleCount * moduleCount * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        imageContext.render(output, toBitmap: &pixels, rowBytes: moduleCount * 4, bounds: symbol,
+                            format: .RGBA8, colorSpace: colorSpace)
+        guard pixels.first == 0 else { return nil }
+
+        let margin = 2
+        let pixelsPerModule = 12
+        let sideInModules = moduleCount + 2 * margin
+        let imageSide = sideInModules * pixelsPerModule
+        guard let canvas = CGContext(data: nil, width: imageSide, height: imageSide,
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        canvas.setFillColor(CGColor.white)
+        canvas.fill(CGRect(x: 0, y: 0, width: imageSide, height: imageSide))
+        canvas.scaleBy(x: CGFloat(pixelsPerModule), y: CGFloat(pixelsPerModule))
+
+        let outlineInset = CGFloat(margin) / 2
+        let outline = CGRect(x: 0, y: 0, width: sideInModules, height: sideInModules)
+            .insetBy(dx: outlineInset, dy: outlineInset)
+        canvas.setStrokeColor(ink.withAlphaComponent(0.85).cgColor)
+        canvas.setLineWidth(0.5)
+        canvas.addPath(CGPath(roundedRect: outline, cornerWidth: 2, cornerHeight: 2, transform: nil))
+        canvas.strokePath()
+
+        canvas.translateBy(x: CGFloat(margin), y: CGFloat(margin))
+
+        let finderSize: CGFloat = 7
+        let farEdge = CGFloat(moduleCount) - finderSize
+        let finders = [CGPoint(x: 0, y: farEdge), CGPoint(x: farEdge, y: farEdge), .zero].map {
+            CGRect(origin: $0, size: CGSize(width: finderSize, height: finderSize))
+        }
+
+        canvas.setFillColor(ink.cgColor)
+        for row in 0..<moduleCount {
+            for column in 0..<moduleCount where pixels[(row * moduleCount + column) * 4] < 128 {
+                let module = CGRect(x: column, y: moduleCount - 1 - row, width: 1, height: 1)
+                let center = CGPoint(x: module.midX, y: module.midY)
+                guard !finders.contains(where: { $0.contains(center) }) else { continue }
+                canvas.fillEllipse(in: module.insetBy(dx: 0.05, dy: 0.05))
+            }
+        }
+        for finder in finders {
+            let ring = CGMutablePath()
+            ring.addRoundedRect(in: finder, cornerWidth: 1.7, cornerHeight: 1.7)
+            ring.addRoundedRect(in: finder.insetBy(dx: 1, dy: 1), cornerWidth: 0.8, cornerHeight: 0.8)
+            canvas.addPath(ring)
+            canvas.fillPath(using: .evenOdd)
+            canvas.fillEllipse(in: finder.insetBy(dx: 2, dy: 2))
+        }
+
+        if let pigeon = logo.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let logoSide = min(CGFloat(moduleCount) * 0.24, 11)
+            let origin = (CGFloat(moduleCount) - logoSide) / 2
+            let badge = CGRect(x: origin, y: origin, width: logoSide, height: logoSide)
+            canvas.setFillColor(CGColor.white)
+            canvas.addPath(CGPath(roundedRect: badge, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+            canvas.fillPath()
+            canvas.interpolationQuality = .high
+            canvas.draw(pigeon, in: badge)
+        }
+
+        guard let image = canvas.makeImage() else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: imageSide, height: imageSide))
     }
 }
