@@ -52,6 +52,7 @@ struct ExportSheet: View {
                         ScopeChip(title: item.title, selected: scope == item.scope) { scope = item.scope }
                     }
                 }
+                .pigeonGlassGroup()
                 SectionLabel("Options").padding(.top, 6)
                 Toggle(isOn: $includeBodies) {
                     option("Include request and response bodies", "Off makes a small file with headers and timing only")
@@ -88,6 +89,7 @@ struct ExportSheet: View {
                 .buttonStyle(.headerProminent)
                 .disabled(included.isEmpty)
             }
+            .pigeonGlassGroup()
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
@@ -187,8 +189,9 @@ private struct ScopeChip: View {
                 .padding(.horizontal, 10)
                 .frame(height: 26)
                 .foregroundStyle(selected ? Theme.accent : Theme.text2)
-                .background(selected ? Theme.selection : Color.clear, in: Capsule())
                 .overlay(Capsule().strokeBorder(selected ? Theme.accent : Theme.line2))
+                .pigeonGlass(in: Capsule(), fallback: selected ? Theme.selection : .clear,
+                             tint: selected ? Theme.accent.opacity(0.18) : nil, interactive: true)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

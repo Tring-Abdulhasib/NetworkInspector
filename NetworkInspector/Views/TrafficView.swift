@@ -16,31 +16,39 @@ struct TrafficView: View {
                 OverridesBanner(count: model.activeRuleCount)
             }
             FilterBar()
-            GeometryReader { proxy in
-                let maxWidth = max(360, proxy.size.width - 420)
-                let width = min(max(listWidth, 360), maxWidth)
-                HStack(spacing: 0) {
-                    CallList().frame(width: width)
-                    Rectangle().fill(Theme.line).frame(width: 1)
-                        .overlay {
-                            Color.clear.frame(width: 7)
-                                .contentShape(Rectangle())
-                                .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                                .gesture(DragGesture(minimumDistance: 1)
-                                    .onChanged { value in
-                                        let start = dragStart ?? width
-                                        if dragStart == nil { dragStart = start }
-                                        listWidth = min(max(start + value.translation.width, 360), maxWidth)
-                                    }
-                                    .onEnded { _ in dragStart = nil })
-                                .onTapGesture(count: 2) { listWidth = 500 }
-                                .help("Drag to resize the list. Double-click to reset.")
-                        }
-                    DetailArea().frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            if model.records.isEmpty {
+                CallList()
+            } else {
+                splitContent
             }
         }
         .background(Theme.bg)
+    }
+
+    private var splitContent: some View {
+        GeometryReader { proxy in
+            let maxWidth = max(360, proxy.size.width - 420)
+            let width = min(max(listWidth, 360), maxWidth)
+            HStack(spacing: 0) {
+                CallList().frame(width: width)
+                Rectangle().fill(Theme.line).frame(width: 1)
+                    .overlay {
+                        Color.clear.frame(width: 7)
+                            .contentShape(Rectangle())
+                            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                            .gesture(DragGesture(minimumDistance: 1)
+                                .onChanged { value in
+                                    let start = dragStart ?? width
+                                    if dragStart == nil { dragStart = start }
+                                    listWidth = min(max(start + value.translation.width, 360), maxWidth)
+                                }
+                                .onEnded { _ in dragStart = nil })
+                            .onTapGesture(count: 2) { listWidth = 500 }
+                            .help("Drag to resize the list. Double-click to reset.")
+                    }
+                DetailArea().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
     }
 }
 
@@ -51,26 +59,35 @@ private struct DetailArea: View {
         if let record = model.selectedRecord {
             RecordDetailView(record: record)
         } else {
-            VStack(spacing: 8) {
-                Image(systemName: "arrow.left.arrow.right").font(.system(size: 26)).foregroundStyle(Theme.text3)
-                Text(model.records.isEmpty ? "Waiting for traffic" : "Select a call")
-                    .font(.system(size: 14, weight: .semibold))
-                Text(model.records.isEmpty
-                     ? "Open Setup to connect this Mac, a simulator, an iPhone or an Apple TV, or open a HAR or Charles file."
-                     : "Its response, request, headers and timing appear here.")
-                    .font(.system(size: 12)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
-                if model.records.isEmpty {
-                    HStack {
-                        Button("Open Setup") { model.screen = .setup }.buttonStyle(.headerProminent)
-                        Button("Open a File…") { model.chooseLogFile() }.buttonStyle(.header)
-                    }
-                    .padding(.top, 4)
-                }
-            }
-            .frame(maxWidth: 380)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.bg)
+            TrafficPlaceholder()
         }
+    }
+}
+
+private struct TrafficPlaceholder: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let waiting = model.records.isEmpty
+        VStack(spacing: 8) {
+            Image(systemName: "arrow.left.arrow.right").font(.system(size: 26)).foregroundStyle(Theme.text3)
+            Text(waiting ? "Waiting for traffic" : "Select a call")
+                .font(.system(size: 14, weight: .semibold))
+            Text(waiting
+                 ? "Open Setup to connect this Mac, a simulator, an iPhone or an Apple TV, or open a HAR or Charles file."
+                 : "Its response, request, headers and timing appear here.")
+                .font(.system(size: 12)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
+            if waiting {
+                HStack {
+                    Button("Open Setup") { model.screen = .setup }.buttonStyle(.headerProminent)
+                    Button("Open a File…") { model.chooseLogFile() }.buttonStyle(.header)
+                }
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: 380)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg)
     }
 }
 
@@ -129,6 +146,7 @@ private struct TrafficTop: View {
                 .foregroundStyle(Theme.text2)
                 .disabled(model.records.isEmpty)
             }
+            .pigeonGlassGroup()
             if !model.records.isEmpty {
                 DeviceStrip()
             }
@@ -221,6 +239,7 @@ private struct DeviceStrip: View {
                     }
                 }
             }
+            .pigeonGlassGroup()
             .padding(.bottom, 2)
         }
         .animation(.snappy(duration: 0.2), value: compact)
@@ -323,8 +342,8 @@ private struct MoreLabel: View {
         .foregroundStyle(Theme.text2)
         .padding(.horizontal, 12)
         .frame(height: tall ? 118 : 30)
-        .background(Theme.card2, in: shape)
         .overlay(shape.strokeBorder(Theme.line2, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+        .pigeonGlass(in: shape, fallback: Theme.card2, interactive: true)
         .contentShape(shape)
     }
 }
@@ -411,8 +430,7 @@ private struct AppsCard: View {
         }
         .padding(6)
         .frame(width: 260, height: 118, alignment: .topLeading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+        .card(padding: 0)
     }
 
     private func row(name: String, count: Int, errors: Int?, pinned: Bool, selected: Bool,
@@ -468,8 +486,8 @@ private struct DeviceChip: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             .foregroundStyle(Theme.text)
-            .background(Theme.card, in: Capsule())
             .overlay(Capsule().strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .pigeonGlass(in: Capsule(), fallback: Theme.card, interactive: true)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -477,7 +495,7 @@ private struct DeviceChip: View {
     }
 }
 
-/// The frame shared by the device cards: 228 × 118, white, with a thin border that darkens when picked.
+/// The frame shared by the device cards, with an outline that marks selection.
 private struct DeviceCardFrame: ViewModifier {
     let selected: Bool
 
@@ -486,8 +504,7 @@ private struct DeviceCardFrame: ViewModifier {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(width: 228, height: 118, alignment: .topLeading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .card(padding: 0, selected: selected, interactive: true)
             .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 }
@@ -640,16 +657,23 @@ private struct FilterBar: View {
         let problems = model.query.problems
         HStack(spacing: 8) {
             HStack(spacing: 0) {
-                Text("Filter")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Theme.text2)
-                    .padding(.horizontal, 10)
-                    .frame(maxHeight: .infinity)
-                    .background(Theme.field)
-                    .overlay(alignment: .trailing) { Rectangle().fill(Theme.line2).frame(width: 1) }
-                    .onTapGesture { focused = true }
+                Button {
+                    focused = true
+                } label: {
+                    Text("Filter")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 10)
+                        .frame(maxHeight: .infinity)
+                        .background(Theme.field)
+                        .overlay(alignment: .trailing) { Rectangle().fill(Theme.line2).frame(width: 1) }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("f", modifiers: .command)
+                .help("Focus the filter (⌘F)")
                 HStack(spacing: 6) {
-                    TextField("status:4xx  host:api  method:POST  time>500  is:failed", text: $model.searchText)
+                    TextField("Filter calls", text: $model.searchText, prompt: Text("Search by URL, method, or status"))
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5, design: .monospaced))
                         .focused($focused)
@@ -688,11 +712,8 @@ private struct FilterBar: View {
                 .foregroundStyle(Theme.text2)
                 .disabled(!model.isFiltering)
                 .help("Show every call again")
-            Button("Find") { focused = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .buttonStyle(.fieldProminent)
-                .help("Jump to the filter (⌘F)")
         }
+        .pigeonGlassGroup()
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
@@ -759,27 +780,17 @@ private struct CallList: View {
         let items = items(shown: shown)
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Group {
-                    let picker = Picker("Traffic layout", selection: $model.trafficLayout) {
-                        ForEach(AppModel.TrafficLayout.allCases, id: \.self) { layout in
-                            Text(layout.rawValue).tag(layout)
-                        }
-                    }
-                    let segmented = picker.pickerStyle(.segmented).tint(Theme.accent)
-                    if #available(macOS 27, *) {
-                        picker.pickerStyle(.tabs)
-                    } else {
-                        segmented
+                Picker("Traffic layout", selection: $model.trafficLayout) {
+                    ForEach(AppModel.TrafficLayout.allCases, id: \.self) { layout in
+                        Text(layout.rawValue).tag(layout)
                     }
                 }
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
+                .pigeonTabs()
                 .help("Calls in the order they happened, or grouped by base URL")
                 Chip(title: "Pinned only", isOn: $model.showPinnedOnly, help: "Show only calls to pinned hosts and endpoints")
                 Chip(title: "Hide noise", isOn: $model.hideNoise, help: "Hide analytics, ads, images, fonts and video segments")
                 Spacer(minLength: 4)
-                if model.trafficLayout == .byHost {
+                if model.trafficLayout == .byHost, !shown.isEmpty {
                     let anyOpen = model.hostGroups.contains { model.isExpanded($0.baseURL) }
                     Button(anyOpen ? "Collapse all" : "Expand all") {
                         if anyOpen { model.collapseAllHosts() } else { model.expandAllHosts() }
@@ -793,21 +804,19 @@ private struct CallList: View {
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(Theme.text2)
             }
+            .pigeonGlassGroup()
             .padding(.horizontal, 14)
             .frame(height: 40)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
 
             if model.records.isEmpty {
-                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                TrafficPlaceholder()
             } else if shown.isEmpty {
                 VStack(spacing: 8) {
                     Text("No calls match").font(.system(size: 13, weight: .semibold))
                     Text("Change the filter, or pick All devices.").font(.system(size: 12)).foregroundStyle(Theme.text2)
-                    Button("Reset") {
-                        model.resetFilters()
-                        model.hideNoise = false
-                    }
-                    .buttonStyle(.header)
+                    Button("Reset") { model.resetFilters() }
+                        .buttonStyle(.header)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

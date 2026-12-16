@@ -358,13 +358,14 @@ private struct CallActions: View {
                     .padding(.horizontal, 12)
                     .frame(height: 30)
                     .foregroundStyle(Theme.text)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+                    .pigeonGlass(in: RoundedRectangle(cornerRadius: 6), fallback: Theme.card, interactive: true)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
         }
+        .pigeonGlassGroup()
     }
 }
 

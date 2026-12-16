@@ -389,13 +389,15 @@ final class AppModel {
 
     /// True when anything narrows the list, for the Reset button.
     var isFiltering: Bool {
-        deviceFilter != nil || appFilter != nil || showPinnedOnly || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+        deviceFilter != nil || appFilter != nil || showPinnedOnly || hideNoise
+            || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     func resetFilters() {
         deviceFilter = nil
         appFilter = nil
         showPinnedOnly = false
+        hideNoise = false
         searchText = ""
     }
 

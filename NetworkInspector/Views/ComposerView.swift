@@ -230,7 +230,12 @@ private struct RequestEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Segmented(options: Section.allCases.map { (label(for: $0), $0) }, selection: $section)
+                Picker("Request section", selection: $section) {
+                    ForEach(Section.allCases) { section in
+                        Text(label(for: section)).tag(section)
+                    }
+                }
+                .pigeonTabs()
                 Spacer()
                 if section == .body { BodyTools(request: $request) }
             }

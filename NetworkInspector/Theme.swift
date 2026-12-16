@@ -97,22 +97,56 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 // MARK: - Shared pieces
 
-/// A white (or dark) panel with a thin border, the building block of every screen.
-struct CardBackground: ViewModifier {
-    var padding: CGFloat = 14
-    var selected = false
+private struct PigeonGlass<Surface: Shape>: ViewModifier {
+    let shape: Surface
+    let fallback: Color
+    let tint: Color?
+    let interactive: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        content
-            .padding(padding)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: selected ? 1.5 : 1))
+        if #available(macOS 26, *), !reduceTransparency {
+            content.glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
+        } else {
+            content.background(fallback, in: shape)
+        }
     }
 }
 
 extension View {
-    func card(padding: CGFloat = 14, selected: Bool = false) -> some View {
-        modifier(CardBackground(padding: padding, selected: selected))
+    /// Native glass with a themed background for older macOS versions or Reduce Transparency.
+    func pigeonGlass(in shape: some Shape, fallback: Color, tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(PigeonGlass(shape: shape, fallback: fallback, tint: tint, interactive: interactive))
+    }
+
+    @ViewBuilder
+    func pigeonGlassGroup() -> some View {
+        if #available(macOS 26, *) {
+            GlassEffectContainer(spacing: 0) { self }
+        } else {
+            self
+        }
+    }
+}
+
+/// A glass card with an outline that marks selection.
+struct CardBackground: ViewModifier {
+    var padding: CGFloat = 14
+    var selected = false
+    var interactive = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        content
+            .padding(padding)
+            .overlay(shape.strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .pigeonGlass(in: shape, fallback: Theme.card, interactive: interactive)
+    }
+}
+
+extension View {
+    func card(padding: CGFloat = 14, selected: Bool = false, interactive: Bool = false) -> some View {
+        modifier(CardBackground(padding: padding, selected: selected, interactive: interactive))
     }
 }
 
@@ -135,8 +169,9 @@ struct Chip: View {
             .padding(.horizontal, 9)
             .frame(height: 22)
             .foregroundStyle(isOn ? Theme.accent : Theme.text2)
-            .background(isOn ? Theme.selection : Color.clear, in: Capsule())
             .overlay(Capsule().strokeBorder(isOn ? Theme.accent : Theme.line2))
+            .pigeonGlass(in: Capsule(), fallback: isOn ? Theme.selection : .clear,
+                         tint: isOn ? Theme.accent.opacity(0.18) : nil, interactive: true)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -152,22 +187,32 @@ struct HeaderButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let shape = RoundedRectangle(cornerRadius: 6)
+        let opacity = configuration.isPressed ? 0.7 : isEnabled ? 1.0 : 0.45
+        let label = configuration.label
             .font(.system(size: height > 28 ? 12.5 : 12, weight: prominent ? .semibold : .regular))
             .padding(.horizontal, height > 28 ? 14 : 10)
             .frame(height: height)
-            .foregroundStyle(prominent ? Theme.onPrimary : Theme.text)
-            .background(prominent ? Theme.primary : Theme.card, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(prominent ? Color.clear : Theme.line2))
-            .opacity(configuration.isPressed ? 0.7 : isEnabled ? 1 : 0.45)
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+        Group {
+            if prominent {
+                label.foregroundStyle(Theme.onPrimary)
+                    .background(Theme.primary, in: shape)
+                    .opacity(opacity)
+            } else {
+                label.overlay(shape.strokeBorder(Theme.line2))
+                    .opacity(opacity)
+                    .pigeonGlass(in: shape, fallback: Theme.card.opacity(opacity), interactive: isEnabled)
+                    .foregroundStyle(Theme.text)
+            }
+        }
+        .contentShape(shape)
     }
 }
 
 extension ButtonStyle where Self == HeaderButtonStyle {
     static var header: HeaderButtonStyle { HeaderButtonStyle() }
     static var headerProminent: HeaderButtonStyle { HeaderButtonStyle(prominent: true) }
-    /// The taller buttons beside text fields: Find, Send, Reset.
+    /// The taller buttons beside text fields.
     static var field: HeaderButtonStyle { HeaderButtonStyle(height: 32) }
     static var fieldProminent: HeaderButtonStyle { HeaderButtonStyle(prominent: true, height: 32) }
     /// The row of actions under a call: Open in Composer, Copy cURL…
@@ -175,7 +220,22 @@ extension ButtonStyle where Self == HeaderButtonStyle {
     static var actionProminent: HeaderButtonStyle { HeaderButtonStyle(prominent: true, height: 30) }
 }
 
-/// A row of choices on a sunken background, the selected one raised: By time / By host, Tree / JSON / Raw.
+extension Picker {
+    func pigeonTabs() -> some View {
+        Group {
+            if #available(macOS 27, *) {
+                pickerStyle(.tabs)
+            } else {
+                pickerStyle(.segmented).tint(Theme.accent)
+            }
+        }
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+    }
+}
+
+/// A row of choices with a raised selection, such as Tree / JSON / Raw.
 struct Segmented<Value: Hashable>: View {
     let options: [(label: String, value: Value)]
     @Binding var selection: Value
@@ -205,7 +265,7 @@ struct Segmented<Value: Hashable>: View {
             }
         }
         .padding(2)
-        .background(Theme.field, in: RoundedRectangle(cornerRadius: 7))
+        .pigeonGlass(in: RoundedRectangle(cornerRadius: 7), fallback: Theme.field)
         .fixedSize()
     }
 }
