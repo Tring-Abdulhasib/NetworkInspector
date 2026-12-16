@@ -601,7 +601,12 @@ private struct AgentsSection: View {
                     HStack {
                         Text("Connect").font(.system(size: 12))
                         Spacer()
-                        Segmented(options: Client.allCases.map { ($0.rawValue, $0) }, selection: $client, fontSize: 11)
+                        Picker("Client", selection: $client) {
+                            ForEach(Client.allCases) { option in
+                                Text(option.rawValue).tag(option)
+                            }
+                        }
+                        .pigeonTabs()
                     }
                     Text(where_(client)).font(.system(size: 11.5)).foregroundStyle(Theme.text2)
                     HStack(alignment: .top) {

@@ -436,7 +436,11 @@ private struct ResponsePane: View {
                         .compactMap { $0 }.joined(separator: " · "))
                         .lineLimit(1)
                     Spacer()
-                    Segmented(options: [("Body", false), ("Headers (\(response.headers.count))", true)], selection: $showHeaders)
+                    Picker("Response section", selection: $showHeaders) {
+                        Text("Body").tag(false)
+                        Text("Headers (\(response.headers.count))").tag(true)
+                    }
+                    .pigeonTabs()
                     Button("Copy Body") {
                         Clipboard.copy(String(data: response.body, encoding: .utf8) ?? "")
                     }

@@ -235,41 +235,6 @@ extension Picker {
     }
 }
 
-/// A row of choices with a raised selection, such as Tree / JSON / Raw.
-struct Segmented<Value: Hashable>: View {
-    let options: [(label: String, value: Value)]
-    @Binding var selection: Value
-    var height: CGFloat = 22
-    var fontSize: CGFloat = 11.5
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options.indices, id: \.self) { index in
-                let option = options[index]
-                let selected = option.value == selection
-                Button {
-                    selection = option.value
-                } label: {
-                    Text(option.label)
-                        .font(.system(size: fontSize, weight: selected ? .medium : .regular))
-                        .lineLimit(1)
-                        .padding(.horizontal, fontSize < 11 ? 6 : 9)
-                        .frame(height: height)
-                        .foregroundStyle(selected ? Theme.text : Theme.text2)
-                        .background(selected ? Theme.bg : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                        .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 1, y: 0.5)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .pigeonGlass(in: RoundedRectangle(cornerRadius: 7), fallback: Theme.field)
-        .fixedSize()
-    }
-}
-
 /// A bordered panel with a title bar: each part of a call's details, each Setup group, each override group.
 struct Panel<Accessory: View, Content: View>: View {
     let title: String

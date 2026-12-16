@@ -223,8 +223,11 @@ private struct RuleEditor: View {
                 }
                 Panel(title: "Respond with") {
                     PanelRow(label: "Action", labelWidth: 150) {
-                        Segmented(options: [("Local response", OverrideRule.Action.respond), ("Drop the connection", .fail)],
-                                  selection: $rule.action)
+                        Picker("Action", selection: $rule.action) {
+                            Text("Local response").tag(OverrideRule.Action.respond)
+                            Text("Drop the connection").tag(OverrideRule.Action.fail)
+                        }
+                        .pigeonTabs()
                         Spacer()
                     }
                     if rule.action == .respond {

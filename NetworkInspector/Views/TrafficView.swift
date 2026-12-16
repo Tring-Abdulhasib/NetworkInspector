@@ -6,23 +6,42 @@ import SwiftUI
 /// the chosen call's details on the right.
 struct TrafficView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("callListWidth") private var listWidth = 500.0
     @State private var dragStart: Double?
+    @State private var expandedForDevice: String?
+
+    private var cardsAreCompact: Bool {
+        !model.showsDeviceCards || model.cardsAutoCollapsed
+            || (model.deviceFilter != nil && model.deviceFilter != expandedForDevice)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            TrafficTop()
-            if model.activeRuleCount > 0 {
-                OverridesBanner(count: model.activeRuleCount)
+            TrafficTop(cardsAreCompact: cardsAreCompact, toggleCards: toggleCards)
+            VStack(spacing: 0) {
+                if model.activeRuleCount > 0 {
+                    OverridesBanner(count: model.activeRuleCount)
+                }
+                FilterBar()
+                if model.records.isEmpty {
+                    CallList()
+                } else {
+                    splitContent
+                }
             }
-            FilterBar()
-            if model.records.isEmpty {
-                CallList()
-            } else {
-                splitContent
-            }
+            .geometryGroup()
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: cardsAreCompact)
+        .onChange(of: model.deviceFilter) { _, _ in expandedForDevice = nil }
         .background(Theme.bg)
+    }
+
+    private func toggleCards() {
+        let expand = cardsAreCompact
+        model.showsDeviceCards = expand
+        model.cardsAutoCollapsed = false
+        expandedForDevice = expand ? model.deviceFilter : nil
     }
 
     private var splitContent: some View {
@@ -95,12 +114,8 @@ private struct TrafficPlaceholder: View {
 
 private struct TrafficTop: View {
     @Environment(AppModel.self) private var model
-    @State private var expandedForDevice: String?
-
-    private var cardsAreCompact: Bool {
-        !model.showsDeviceCards || model.cardsAutoCollapsed
-            || (model.deviceFilter != nil && model.deviceFilter != expandedForDevice)
-    }
+    let cardsAreCompact: Bool
+    let toggleCards: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -140,15 +155,10 @@ private struct TrafficTop: View {
                 Button("Clear") { model.clearTraffic() }
                     .buttonStyle(.header)
                     .help("Clear traffic (⌘K)")
-                Button(cardsAreCompact ? "Show cards" : "Collapse cards") {
-                    let expand = cardsAreCompact
-                    model.showsDeviceCards = expand
-                    model.cardsAutoCollapsed = false
-                    expandedForDevice = expand ? model.deviceFilter : nil
-                }
-                .buttonStyle(.header)
-                .foregroundStyle(Theme.text2)
-                .disabled(model.records.isEmpty)
+                Button(cardsAreCompact ? "Show cards" : "Collapse cards", action: toggleCards)
+                    .buttonStyle(.header)
+                    .foregroundStyle(Theme.text2)
+                    .disabled(model.records.isEmpty)
             }
             .pigeonGlassGroup()
             if !model.records.isEmpty {
@@ -160,7 +170,6 @@ private struct TrafficTop: View {
         .padding(.bottom, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
         .animation(.default, value: model.fileMessage)
-        .onChange(of: model.deviceFilter) { _, _ in expandedForDevice = nil }
     }
 
     private var scope: String {
@@ -197,7 +206,6 @@ private struct OverridesBanner: View {
 /// first, then the busiest, and always the chosen one); the rest are in its More menu.
 private struct DeviceStrip: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var namespace
     let compact: Bool
 
@@ -250,7 +258,6 @@ private struct DeviceStrip: View {
             .pigeonGlassGroup()
             .padding(.bottom, 2)
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: compact)
     }
 
     private func geometry(for item: StripItemGeometry.Item) -> StripItemGeometry {

@@ -635,7 +635,7 @@ struct BodyView: View, Equatable {
         VStack(alignment: .leading, spacing: title == nil ? 8 : 6) {
             HStack(spacing: 6) {
                 if let title {
-                    Text(title).font(.system(size: 12, weight: .semibold))
+                    Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     if let meta { Text(meta).font(.system(size: 11.5)).foregroundStyle(Theme.text2).lineLimit(1) }
                 }
                 Spacer(minLength: 6)
@@ -644,17 +644,29 @@ struct BodyView: View, Equatable {
                         .textFieldStyle(.plain)
                         .font(.system(size: 11))
                         .padding(.horizontal, 6)
-                        .frame(width: 110, height: 22)
+                        .frame(maxWidth: 110)
+                        .frame(height: 22)
                         .background(Theme.bg, in: RoundedRectangle(cornerRadius: 5))
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line2))
                 }
-                if let activeContent, activeContent.availableFormats.count > 1 {
-                    Segmented(options: activeContent.availableFormats.map { ($0.rawValue, $0) },
-                              selection: Binding(
-                                get: { activeFormat ?? .raw },
-                                set: { chosenFormat = $0; preferredFormat = $0.rawValue }
-                              ),
-                              height: 19, fontSize: 10.5)
+                if let activeContent, let activeFormat, activeContent.availableFormats.count > 1 {
+                    let formatSelection = Binding(
+                        get: { activeFormat },
+                        set: { format in
+                            chosenFormat = format
+                            preferredFormat = format.rawValue
+                        }
+                    )
+                    let picker = Picker("Body format", selection: formatSelection) {
+                        ForEach(activeContent.availableFormats, id: \.self) { format in
+                            Text(format.rawValue).tag(format)
+                        }
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        picker.pigeonTabs()
+                        picker.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+                    }
+                    .layoutPriority(1)
                 }
                 if let activeContent, !activeContent.data.isEmpty {
                     CopyMenu(

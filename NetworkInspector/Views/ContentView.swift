@@ -41,14 +41,14 @@ struct ContentView: View {
 
 private struct Rail: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
 
     var body: some View {
         VStack(spacing: 6) {
             // Room for the window's close, minimise and zoom buttons.
             Color.clear.frame(height: 34)
-            ForEach(Array(AppModel.Screen.allCases.enumerated()), id: \.element) { index, screen in
-                RailButton(screen: screen, number: index + 1, badge: badge(for: screen))
-            }
+            navigationButtons
             Spacer()
             AppearanceButton()
             ProxyStatus()
@@ -57,6 +57,22 @@ private struct Rail: View {
         .frame(width: 76)
         .frame(maxHeight: .infinity)
         .background(Theme.rail)
+    }
+
+    private var navigationButtons: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(AppModel.Screen.allCases.enumerated()), id: \.element) { index, screen in
+                RailButton(screen: screen, number: index + 1, badge: badge(for: screen))
+                    .matchedGeometryEffect(id: screen, in: selection)
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Theme.railOnBackground)
+                .matchedGeometryEffect(id: model.screen, in: selection, isSource: false)
+                .allowsHitTesting(false)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.screen)
     }
 
     private func badge(for screen: AppModel.Screen) -> String? {
@@ -93,7 +109,6 @@ private struct RailButton: View {
             }
             .frame(width: 58, height: 50)
             .foregroundStyle(selected ? Theme.railOn : Theme.railText)
-            .background(selected ? Theme.railOnBackground : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             .overlay(alignment: .topTrailing) {
                 if let badge {
                     Text(badge)
