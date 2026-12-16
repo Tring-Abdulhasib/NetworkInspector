@@ -804,17 +804,23 @@ private struct FilterHelp: View {
 
 // MARK: - Call list
 
-/// One line of the call list: a group heading, a host, or a call.
+/// One line of the call list: a heading, a branch, or a captured call.
 private enum ListItem: Identifiable {
+    enum ID: Hashable {
+        case row(String)
+        case folder(TrafficPathTree.Folder.ID)
+    }
+
     case heading(id: String, title: String, count: Int, expanded: Bool?)
     case host(AppModel.HostGroup, expanded: Bool)
-    case call(HTTPRecord, id: String, indent: CGFloat, showsHost: Bool)
+    case folder(TrafficPathTree.Folder, depth: Int, expanded: Bool)
+    case call(HTTPRecord, id: String, indent: CGFloat, showsHost: Bool, pathLabel: String? = nil)
 
-    var id: String {
+    var id: ID {
         switch self {
-        case .heading(let id, _, _, _): id
-        case .host(let group, _): TrafficRow.hostPrefix + group.baseURL
-        case .call(_, let id, _, _): id
+        case .heading(let id, _, _, _), .call(_, let id, _, _, _): .row(id)
+        case .host(let group, _): .row(TrafficRow.hostPrefix + group.baseURL)
+        case .folder(let folder, _, _): .folder(folder.id)
         }
     }
 }
@@ -827,7 +833,8 @@ private struct CallList: View {
     var body: some View {
         @Bindable var model = model
         let shown = model.filteredRecords
-        let items = items(shown: shown)
+        let hosts = model.trafficLayout == .byHost ? model.hostGroups(from: shown) : []
+        let items = items(shown: shown, hosts: hosts)
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Picker("Traffic layout", selection: $model.trafficLayout) {
@@ -836,14 +843,14 @@ private struct CallList: View {
                     }
                 }
                 .pigeonTabs()
-                .help("Calls in the order they happened, or grouped by base URL")
+                .help("Calls in the order they happened, or grouped by host and URL path")
                 Chip(title: "Pinned only", isOn: $model.showPinnedOnly, help: "Show only calls to pinned hosts and endpoints")
                 Chip(title: "Hide noise", isOn: $model.hideNoise, help: "Hide analytics, ads, images, fonts and video segments")
                 Spacer(minLength: 4)
-                if model.trafficLayout == .byHost, !shown.isEmpty {
-                    let anyOpen = model.hostGroups.contains { model.isExpanded($0.baseURL) }
+                if !hosts.isEmpty {
+                    let anyOpen = hosts.contains { model.isExpanded(.host($0.baseURL)) }
                     Button(anyOpen ? "Collapse all" : "Expand all") {
-                        if anyOpen { model.collapseAllHosts() } else { model.expandAllHosts() }
+                        if anyOpen { model.collapseAllBranches(in: hosts) } else { model.expandAllBranches(in: hosts) }
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
@@ -904,9 +911,9 @@ private struct CallList: View {
         }
     }
 
-    private func items(shown: [HTTPRecord]) -> [ListItem] {
+    private func items(shown: [HTTPRecord], hosts: [AppModel.HostGroup]) -> [ListItem] {
         var items: [ListItem] = []
-        let pinned = model.showPinnedOnly ? [] : model.pinnedEndpointRecords
+        let pinned = model.showPinnedOnly ? [] : model.pinnedEndpointRecords(from: shown)
         switch model.trafficLayout {
         case .list:
             if !pinned.isEmpty {
@@ -924,15 +931,14 @@ private struct CallList: View {
                     items += pinned.map { .call($0, id: TrafficRow.pinnedCallPrefix + $0.id.uuidString, indent: 14, showsHost: true) }
                 }
             }
-            let groups = model.hostGroups
-            let pinnedHosts = groups.filter { model.isPinned(.host, $0.baseURL) }
-            let otherHosts = groups.filter { !model.isPinned(.host, $0.baseURL) }
+            let pinnedHosts = hosts.filter { model.isPinned(.host, $0.baseURL) }
+            let otherHosts = hosts.filter { !model.isPinned(.host, $0.baseURL) }
             func add(_ groups: [AppModel.HostGroup]) {
                 for group in groups {
-                    let expanded = model.isExpanded(group.baseURL)
+                    let expanded = model.isExpanded(.host(group.baseURL))
                     items.append(.host(group, expanded: expanded))
                     if expanded {
-                        items += group.records.map { .call($0, id: $0.id.uuidString, indent: 32, showsHost: false) }
+                        appendPaths(in: group.pathTree, to: &items)
                     }
                 }
             }
@@ -947,6 +953,41 @@ private struct CallList: View {
             add(otherHosts)
         }
         return items
+    }
+
+    private func appendPaths(in tree: TrafficPathTree, to items: inout [ListItem]) {
+        enum Entry {
+            case folder(TrafficPathTree.Folder, depth: Int)
+            case calls([TrafficPathTree.Call], depth: Int)
+        }
+
+        var pending: [Entry] = []
+        func enqueue(folders: [TrafficPathTree.Folder], calls: [TrafficPathTree.Call], depth: Int) {
+            pending.append(.calls(calls, depth: depth))
+            pending.append(contentsOf: folders.reversed().map { .folder($0, depth: depth) })
+        }
+
+        enqueue(folders: tree.folders, calls: tree.calls, depth: 1)
+        while let entry = pending.popLast() {
+            switch entry {
+            case .folder(let folder, let depth):
+                let expanded = model.isExpanded(.folder(folder.id))
+                items.append(.folder(folder, depth: depth, expanded: expanded))
+                if expanded {
+                    enqueue(folders: folder.folders, calls: folder.calls, depth: depth + 1)
+                }
+            case .calls(let calls, let depth):
+                let indent = treeIndent(depth) + PathFolderRow.iconInset
+                for call in calls {
+                    items.append(.call(call.record, id: call.record.id.uuidString, indent: indent,
+                                       showsHost: false, pathLabel: call.title))
+                }
+            }
+        }
+    }
+
+    private func treeIndent(_ depth: Int) -> CGFloat {
+        14 + CGFloat(min(depth, 9)) * 8
     }
 
     @ViewBuilder
@@ -982,11 +1023,22 @@ private struct CallList: View {
             .buttonStyle(.plain)
         case .host(let group, let expanded):
             HostRow(group: group, expanded: expanded) {
-                model.setExpanded(group.baseURL, !expanded)
+                model.setExpanded(.host(group.baseURL), !expanded)
             }
-            .contextMenu { CallMenu(id: item.id) }
-        case .call(let record, let id, let indent, let showsHost):
-            CallRow(record: record, indent: indent, showsHost: showsHost,
+            .contextMenu {
+                Button("Expand All") { model.expandBranch(group) }
+                Divider()
+                CallMenu(id: TrafficRow.hostPrefix + group.baseURL)
+            }
+        case .folder(let folder, let depth, let expanded):
+            PathFolderRow(folder: folder, indent: treeIndent(depth), expanded: expanded) {
+                model.setExpanded(.folder(folder.id), !expanded)
+            }
+            .contextMenu {
+                Button("Expand All") { model.expandBranch(folder) }
+            }
+        case .call(let record, let id, let indent, let showsHost, let pathLabel):
+            CallRow(record: record, indent: indent, showsHost: showsHost, pathLabel: pathLabel,
                     selected: model.selectedRecordID == record.id) {
                 listFocused = true
                 if model.selectedRecordID != record.id { model.selectedRecordID = record.id }
@@ -999,14 +1051,14 @@ private struct CallList: View {
 
     private func move(by step: Int, in items: [ListItem], proxy: ScrollViewProxy) -> KeyPress.Result {
         let calls: [(id: String, record: HTTPRecord)] = items.compactMap {
-            if case .call(let record, let id, _, _) = $0 { (id, record) } else { nil }
+            if case .call(let record, let id, _, _, _) = $0 { (id, record) } else { nil }
         }
         guard !calls.isEmpty else { return .ignored }
         let current = calls.firstIndex { $0.record.id == model.selectedRecordID && !$0.id.hasPrefix(TrafficRow.pinnedCallPrefix) }
             ?? calls.firstIndex { $0.record.id == model.selectedRecordID }
         let next = current.map { min(max($0 + step, 0), calls.count - 1) } ?? (step > 0 ? 0 : calls.count - 1)
         model.selectedRecordID = calls[next].record.id
-        proxy.scrollTo(calls[next].id)
+        proxy.scrollTo(ListItem.ID.row(calls[next].id))
         return .handled
     }
 }
@@ -1016,12 +1068,13 @@ private struct ListOffsetKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
-/// A call: time, status, method, path, flags, host and duration, on one 27-point line.
+/// A captured call with its request metadata, displayed on one line.
 private struct CallRow: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
     let indent: CGFloat
     let showsHost: Bool
+    let pathLabel: String?
     let selected: Bool
     let select: () -> Void
     let open: () -> Void
@@ -1038,19 +1091,19 @@ private struct CallRow: View {
 
     private var content: some View {
         HStack(spacing: 0) {
-            Text(Format.clock.string(from: record.startedAt))
-                .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text3)
-                .frame(width: 64, alignment: .leading)
-            RowStatus(record: record).frame(width: 36, alignment: .leading)
-            Text(record.method)
-                .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.text2)
-                .lineLimit(1)
-                .frame(width: 50, alignment: .leading)
-            HStack(spacing: 4) {
+            if pathLabel == nil {
+                timestamp
+                status
+                method
+            }
+            HStack(spacing: pathLabel == nil ? 4 : PathFolderRow.spacing) {
+                if pathLabel != nil {
+                    TrafficTreeIcon(record: record)
+                }
                 if model.isPinned(.endpoint, record.endpointKey) {
                     Image(systemName: "pin.fill").font(.system(size: 8.5)).foregroundStyle(Theme.accent).help("Pinned endpoint")
                 }
-                Text(showsHost ? "\(record.host)\(record.displayPath.hasPrefix("/") ? "" : " · ")\(record.displayPath)" : record.displayPath)
+                Text(displayPath)
                     .font(.system(size: 11.5, weight: record.graphQLOperation == nil ? .regular : .medium, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1065,21 +1118,27 @@ private struct CallRow: View {
                     Image(systemName: "pencil.line").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.warn)
                         .help("Answered by the override “\(record.overrideName ?? "")”")
                 }
-                if case .tunneled = record.state {
+                if pathLabel == nil, case .tunneled = record.state {
                     Image(systemName: "lock").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.text2)
                         .help("Passed through without decryption")
                 }
             }
-            .frame(width: 22, alignment: .leading)
-            Text(Self.shortHost(record.host))
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.text2)
-                .lineLimit(1)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Theme.field, in: RoundedRectangle(cornerRadius: 4))
-                .frame(width: 70, alignment: .leading)
-                .help(record.host)
+            .frame(width: pathLabel == nil ? 22 : nil, alignment: .leading)
+            if pathLabel == nil {
+                Text(Self.shortHost(record.host))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 4))
+                    .frame(width: 70, alignment: .leading)
+                    .help(record.host)
+            } else {
+                method
+                status
+                timestamp
+            }
             Text(Format.milliseconds(record.duration))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle((record.duration ?? 0) > 1 ? Theme.warn : Theme.text2)
@@ -1091,6 +1150,39 @@ private struct CallRow: View {
         .frame(height: 27)
         .background(selected ? Theme.selection : hovering ? Theme.card2 : Color.clear)
         .contentShape(Rectangle())
+    }
+
+    private var metadataAlignment: Alignment { pathLabel == nil ? .leading : .trailing }
+
+    private var method: some View {
+        Text(record.method)
+            .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.text2)
+            .lineLimit(1)
+            .frame(width: 50, alignment: metadataAlignment)
+    }
+
+    private var status: some View {
+        RowStatus(record: record).frame(width: 36, alignment: metadataAlignment)
+    }
+
+    private var timestamp: some View {
+        Text(Format.clock.string(from: record.startedAt))
+            .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text3)
+            .frame(width: 64, alignment: metadataAlignment)
+    }
+
+    private var displayPath: String {
+        if let pathLabel {
+            if let operation = record.graphQLOperation, !operation.isEmpty {
+                return "\(pathLabel) · \(operation)"
+            }
+            if let query = record.url.query {
+                return "\(pathLabel)?\(query)"
+            }
+            return pathLabel
+        }
+        let path = record.displayPath
+        return showsHost ? "\(record.host)\(path.hasPrefix("/") ? "" : " · ")\(path)" : path
     }
 
     /// The host's first meaningful label, so the tag fits: "api" for api.example.com.
@@ -1118,6 +1210,97 @@ private struct RowStatus: View {
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Theme.tone(for: record).fg)
         }
+    }
+}
+
+private struct TrafficTreeIcon: View {
+    static let folder = Self("folder.fill", Theme.info, "Folder")
+
+    private let symbol: String
+    private let tint: Color
+    private let label: String
+
+    private init(_ symbol: String, _ tint: Color, _ label: String) {
+        self.symbol = symbol
+        self.tint = tint
+        self.label = label
+    }
+
+    init(record: HTTPRecord) {
+        let outcome: String? = switch record.state {
+        case .failed(let reason), .tunneled(let reason): reason
+        default: record.statusCode.map { "HTTP \($0) \(HTTPStatus.reason($0))" }
+        }
+        let type = record.responseContentType
+        switch record.responseKind {
+        case .pending: self.init("clock", Theme.text3, "Waiting for response")
+        case .tunneled: self.init("lock.fill", Theme.text3, outcome ?? "Passed through without decryption")
+        case .connectionFailure: self.init("wifi.exclamationmark", Theme.bad, outcome ?? "Connection failed")
+        case .clientError: self.init("exclamationmark.circle.fill", Theme.bad, outcome ?? "HTTP client error")
+        case .serverError: self.init("server.rack", Theme.bad, outcome ?? "HTTP server error")
+        case .redirect: self.init("arrow.turn.up.right", Theme.info, outcome ?? "Redirect")
+        case .notModified: self.init("arrow.clockwise", Theme.text3, outcome ?? "Not modified")
+        case .empty: self.init("doc", Theme.text3, "No response body")
+        case .json: self.init("curlybraces", Theme.info, type ?? "JSON")
+        case .image: self.init("photo", Theme.info, type ?? "Image")
+        case .html: self.init("globe", Theme.text2, type ?? "HTML")
+        case .code: self.init("chevron.left.forwardslash.chevron.right", Theme.text2, type ?? "Code")
+        case .pdf: self.init("doc.richtext", Theme.text2, type ?? "PDF")
+        case .audio: self.init("waveform", Theme.text2, type ?? "Audio")
+        case .video: self.init("film", Theme.text2, type ?? "Video")
+        case .font: self.init("textformat", Theme.text2, type ?? "Font")
+        case .archive: self.init("archivebox", Theme.text2, type ?? "Archive")
+        case .table: self.init("tablecells", Theme.text2, type ?? "Table")
+        case .text: self.init("doc.text", Theme.text2, type ?? "Text")
+        case .other: self.init("doc", Theme.text2, type ?? "Response")
+        }
+    }
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: 16)
+            .help(label)
+            .accessibilityLabel(label)
+    }
+}
+
+private struct PathFolderRow: View {
+    static let spacing: CGFloat = 7
+    private static let disclosureWidth: CGFloat = 10
+    static var iconInset: CGFloat { spacing + disclosureWidth }
+
+    let folder: TrafficPathTree.Folder
+    let indent: CGFloat
+    let expanded: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: Self.spacing) {
+                Text(expanded ? "▾" : "▸").foregroundStyle(Theme.text3).frame(width: Self.disclosureWidth)
+                TrafficTreeIcon.folder.accessibilityHidden(true)
+                Text(folder.title)
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(folder.callCount.formatted())
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.text3)
+                    .frame(minWidth: 40, alignment: .trailing)
+            }
+            .font(.system(size: 12))
+            .padding(.leading, indent)
+            .padding(.trailing, 14)
+            .frame(height: 27)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(folder.id.baseURL)\(folder.id.path)")
+        .accessibilityLabel(folder.title)
+        .accessibilityValue(expanded ? "Expanded, \(folder.callCount) calls" : "Collapsed, \(folder.callCount) calls")
     }
 }
 

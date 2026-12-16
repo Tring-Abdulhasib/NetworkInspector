@@ -21,6 +21,11 @@ public struct HTTPRecord: Identifiable, Sendable {
         case tunneled(String)
     }
 
+    public enum ResponseKind: Sendable, Equatable {
+        case pending, tunneled, connectionFailure, clientError, serverError, redirect, notModified, empty
+        case json, image, html, code, pdf, audio, video, font, archive, table, text, other
+    }
+
     public let id: UUID
     public let startedAt: Date
     /// IP address of the device that sent the call.
@@ -101,6 +106,47 @@ public struct HTTPRecord: Identifiable, Sendable {
 
     public var requestContentType: String? { header("Content-Type", in: requestHeaders) }
     public var responseContentType: String? { header("Content-Type", in: responseHeaders) }
+
+    /// Classifies the result using the call state, HTTP status, and declared response media type.
+    public var responseKind: ResponseKind {
+        switch state {
+        case .pending: return .pending
+        case .tunneled: return .tunneled
+        case .failed: return .connectionFailure
+        case .completed: break
+        }
+
+        switch statusCode ?? 0 {
+        case 500...: return .serverError
+        case 400..<500: return .clientError
+        case 304: return .notModified
+        case 300..<400: return .redirect
+        case 204, 205: return .empty
+        default: break
+        }
+        if method == "HEAD" { return .empty }
+
+        let type = responseContentType?.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch type {
+        case "application/json", "text/json", "application/json-seq", "application/x-ndjson": return .json
+        case "text/html", "application/xhtml+xml": return .html
+        case "text/css", "text/javascript", "application/javascript", "text/xml", "application/xml": return .code
+        case "application/pdf": return .pdf
+        case "application/zip", "application/gzip", "application/x-gzip", "application/x-tar", "application/x-7z-compressed",
+             "application/vnd.rar", "application/x-rar-compressed": return .archive
+        case "text/csv", "text/tab-separated-values", "application/x-www-form-urlencoded": return .table
+        default: break
+        }
+        if type.hasSuffix("+json") { return .json }
+        if type.hasPrefix("image/") { return .image }
+        if type.hasSuffix("+xml") { return .code }
+        if type.hasPrefix("audio/") { return .audio }
+        if type.hasPrefix("video/") { return .video }
+        if type.hasPrefix("font/") { return .font }
+        if type.hasPrefix("text/") { return .text }
+        return .other
+    }
 
     /// Who the User-Agent says made the call. See `AgentIdentity`.
     public var agentIdentity: AgentIdentity? {

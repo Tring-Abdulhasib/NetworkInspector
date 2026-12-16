@@ -56,8 +56,13 @@ final class AppModel {
         }
         var totalSize: Int { records.reduce(0) { $0 + $1.responseSize } }
         var isPending: Bool { records.contains { $0.state == .pending } }
+        var pathTree: TrafficPathTree { TrafficPathTree(baseURL: baseURL, records: records) }
     }
 
+    enum TrafficBranch: Hashable {
+        case host(String)
+        case folder(TrafficPathTree.Folder.ID)
+    }
 
     static let supportDirectory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -94,7 +99,11 @@ final class AppModel {
     }
     var appFilter: String?
     /// The traffic filter, in `TrafficQuery`'s language.
-    var searchText = ""
+    var searchText = "" {
+        didSet {
+            if searchText != oldValue { collapsedSearchBranches.removeAll() }
+        }
+    }
     /// Devices whose calls are left out unless the device is picked. Saved between launches.
     private(set) var hiddenDevices: Set<String> { didSet { defaults.set(Array(hiddenDevices), forKey: "hiddenDevices") } }
     var detailLayout: DetailLayout { didSet { defaults.set(detailLayout.rawValue, forKey: "detailLayout") } }
@@ -123,8 +132,8 @@ final class AppModel {
     /// Show only calls to pinned hosts and endpoints.
     var showPinnedOnly = false
     var trafficLayout: TrafficLayout { didSet { defaults.set(trafficLayout.rawValue, forKey: "trafficLayout") } }
-    /// Base URLs whose calls are shown in the By Host layout.
-    var expandedHosts: Set<String> = []
+    private var expandedTrafficBranches: Set<TrafficBranch> = []
+    private var collapsedSearchBranches: Set<TrafficBranch> = []
 
     // MARK: Overrides
 
@@ -450,17 +459,17 @@ final class AppModel {
 
     /// The filtered calls grouped by base URL, hosts in alphabetical order (ignoring "www."), calls in
     /// the order they happened.
-    var hostGroups: [HostGroup] {
-        Dictionary(grouping: filteredRecords, by: \.baseURL)
+    func hostGroups(from records: [HTTPRecord]) -> [HostGroup] {
+        Dictionary(grouping: records, by: \.baseURL)
             .map { HostGroup(baseURL: $0.key, records: $0.value) }
             .sorted { Self.sortKey($0.baseURL) < Self.sortKey($1.baseURL) }
             .pinnedFirst { pins.contains(.host, $0.baseURL) }
     }
 
     /// Calls to pinned endpoints, across all hosts, in the order they happened. Shown as their own group.
-    var pinnedEndpointRecords: [HTTPRecord] {
+    func pinnedEndpointRecords(from records: [HTTPRecord]) -> [HTTPRecord] {
         guard !pins.endpoints.isEmpty else { return [] }
-        return filteredRecords.filter { pins.contains(.endpoint, $0.endpointKey) }
+        return records.filter { pins.contains(.endpoint, $0.endpointKey) }
     }
 
     private static func sortKey(_ baseURL: String) -> String {
@@ -469,22 +478,62 @@ final class AppModel {
         return key.lowercased()
     }
 
-    func isExpanded(_ baseURL: String) -> Bool {
-        // While searching, show every match instead of hiding them inside collapsed hosts.
-        !searchText.trimmingCharacters(in: .whitespaces).isEmpty || expandedHosts.contains(baseURL)
+    private var isSearchingTraffic: Bool {
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    func setExpanded(_ baseURL: String, _ expanded: Bool) {
-        if expanded { expandedHosts.insert(baseURL) } else { expandedHosts.remove(baseURL) }
+    func isExpanded(_ branch: TrafficBranch) -> Bool {
+        isSearchingTraffic ? !collapsedSearchBranches.contains(branch) : expandedTrafficBranches.contains(branch)
     }
 
-    func expandAllHosts() { expandedHosts = Set(hostGroups.map(\.baseURL)) }
-    func collapseAllHosts() { expandedHosts.removeAll() }
+    func setExpanded(_ branch: TrafficBranch, _ expanded: Bool) {
+        if isSearchingTraffic {
+            if expanded { collapsedSearchBranches.remove(branch) } else { collapsedSearchBranches.insert(branch) }
+        } else {
+            if expanded { expandedTrafficBranches.insert(branch) } else { expandedTrafficBranches.remove(branch) }
+        }
+    }
+
+    func expandAllBranches(in hosts: [HostGroup]) {
+        if isSearchingTraffic {
+            collapsedSearchBranches.removeAll()
+        } else {
+            for host in hosts { expandBranch(host) }
+        }
+    }
+
+    func expandBranch(_ host: HostGroup) {
+        expandBranch(.host(host.baseURL), descendants: host.pathTree.folderIDs)
+    }
+
+    func expandBranch(_ folder: TrafficPathTree.Folder) {
+        expandBranch(.folder(folder.id), descendants: folder.descendantIDs)
+    }
+
+    private func expandBranch(_ branch: TrafficBranch, descendants: [TrafficPathTree.Folder.ID]) {
+        let folders = descendants.map(TrafficBranch.folder)
+        if isSearchingTraffic {
+            collapsedSearchBranches.remove(branch)
+            collapsedSearchBranches.subtract(folders)
+        } else {
+            expandedTrafficBranches.insert(branch)
+            expandedTrafficBranches.formUnion(folders)
+        }
+    }
+
+    func collapseAllBranches(in hosts: [HostGroup]) {
+        if isSearchingTraffic {
+            collapsedSearchBranches.formUnion(hosts.map { .host($0.baseURL) })
+        } else {
+            expandedTrafficBranches.removeAll()
+        }
+    }
 
     /// Shows only this host's calls: switches to a filter on its base URL.
     func focus(onHost baseURL: String) {
         searchText = "host:" + (URL(string: baseURL)?.host ?? baseURL)
-        expandedHosts.insert(baseURL)
+        expandedTrafficBranches.insert(.host(baseURL))
+        collapsedSearchBranches.remove(.host(baseURL))
     }
 
     /// Opens a captured call in a new Composer tab, to edit and resend it.

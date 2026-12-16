@@ -428,6 +428,127 @@ final class BaseURLTests: XCTestCase {
     }
 }
 
+final class ResponseKindTests: XCTestCase {
+    private func record(type: String? = nil, status: Int = 200, method: String = "GET",
+                        state: HTTPRecord.State = .completed) -> HTTPRecord {
+        var record = HTTPRecord(clientAddress: "127.0.0.1", method: method,
+                                url: URL(string: "https://example.test/resource")!, requestHeaders: [],
+                                requestBody: Data(), graphQLOperation: nil)
+        record.responseHeaders = type.map { [HeaderField(name: "content-type", value: $0)] } ?? []
+        record.statusCode = status
+        record.state = state
+        return record
+    }
+
+    func testFailuresTakePrecedenceOverResponseFormat() {
+        XCTAssertEqual(record(type: "application/json", status: 503).responseKind, .serverError)
+        XCTAssertEqual(record(type: "text/html", status: 404).responseKind, .clientError)
+        XCTAssertEqual(record(type: "image/png", state: .failed("Connection timed out")).responseKind, .connectionFailure)
+    }
+
+    func testResponseKindsUseMediaTypeWithoutParameters() {
+        let cases: [(String, HTTPRecord.ResponseKind)] = [
+            ("Application/GraphQL-Response+JSON; charset=utf-8", .json),
+            ("application/problem+json", .json),
+            (" image/png ", .image),
+            ("image/svg+xml", .image),
+            ("text/html; charset=utf-8", .html),
+            ("application/atom+xml", .code),
+            ("application/pdf", .pdf),
+            ("audio/mpeg", .audio),
+            ("video/mp4", .video),
+            ("font/woff2", .font),
+            ("application/zip", .archive),
+            ("text/csv", .table),
+            ("text/plain", .text),
+            ("application/octet-stream", .other),
+        ]
+        for (type, expected) in cases {
+            XCTAssertEqual(record(type: type).responseKind, expected, type)
+        }
+        XCTAssertEqual(record().responseKind, .other)
+    }
+
+    func testKindsDistinguishPendingTunnelsRedirectsAndEmptyResponses() {
+        XCTAssertEqual(record(state: .pending).responseKind, .pending)
+        XCTAssertEqual(record(state: .tunneled("Not decrypted")).responseKind, .tunneled)
+        XCTAssertEqual(record(status: 302).responseKind, .redirect)
+        XCTAssertEqual(record(status: 304).responseKind, .notModified)
+        XCTAssertEqual(record(type: "application/json", status: 204).responseKind, .empty)
+        XCTAssertEqual(record(type: "image/png", method: "HEAD").responseKind, .empty)
+    }
+}
+
+final class TrafficPathTreeTests: XCTestCase {
+    private let baseURL = "https://example.test"
+
+    private func record(_ path: String, operation: String? = nil) -> HTTPRecord {
+        HTTPRecord(clientAddress: "127.0.0.1", method: "GET", url: URL(string: baseURL + path)!,
+                   requestHeaders: [], requestBody: Data(), graphQLOperation: operation)
+    }
+
+    func testRepeatedRequestsAreLeavesBesideTheirSiblingFolders() throws {
+        let parent = record("/api/users")
+        let first = record("/api/users/token?id=1")
+        let second = record("/api/users/token?id=2")
+        let tree = TrafficPathTree(baseURL: baseURL, records: [parent, first, second])
+
+        let api = try XCTUnwrap(tree.folders.first)
+        let users = try XCTUnwrap(api.folders.first)
+        XCTAssertEqual([api.title, users.title], ["api", "users"])
+        XCTAssertEqual([api.callCount, users.callCount], [3, 2])
+        XCTAssertEqual(api.calls.map(\.record.id), [parent.id])
+        XCTAssertEqual(api.calls.map(\.title), ["users"])
+        XCTAssertEqual(users.calls.map(\.record.id), [first.id, second.id])
+        XCTAssertEqual(users.calls.map(\.title), ["token", "token"])
+        XCTAssertTrue(users.folders.isEmpty)
+        XCTAssertEqual(Set(tree.folderIDs), [api.id, users.id])
+    }
+
+    func testKeepsEncodedSlashesAndTrailingSlashesDistinct() throws {
+        let root = record("")
+        let encoded = record("/api/a%2Fb")
+        let nested = record("/api/a/b")
+        let trailing = record("/api/a/b/")
+        let tree = TrafficPathTree(baseURL: baseURL, records: [root, encoded, nested, trailing])
+
+        XCTAssertEqual(tree.calls.map(\.record.id), [root.id])
+        XCTAssertEqual(tree.calls.map(\.title), ["/"])
+        let api = try XCTUnwrap(tree.folders.first { $0.title == "api" })
+        XCTAssertEqual(api.calls.map(\.record.id), [encoded.id])
+        XCTAssertEqual(api.calls.map(\.title), ["a/b"])
+        let a = try XCTUnwrap(api.folders.first { $0.title == "a" })
+        XCTAssertEqual(a.calls.map(\.record.id), [nested.id, trailing.id])
+        XCTAssertEqual(a.calls.map(\.title), ["b", "b/"])
+        XCTAssertTrue(a.folders.isEmpty)
+    }
+
+    func testSubtreeExpansionIncludesOnlyDescendantsOfTheSelectedFolder() throws {
+        let tree = TrafficPathTree(baseURL: baseURL, records: [
+            record("/api/users/token"), record("/api/users/profile/avatars/main.png"), record("/api/status/health"),
+        ])
+        let api = try XCTUnwrap(tree.folders.first)
+        let users = try XCTUnwrap(api.folders.first { $0.title == "users" })
+        XCTAssertEqual(Set(users.descendantIDs.map { String($0.path) }),
+                       ["/api/users/profile", "/api/users/profile/avatars"])
+    }
+
+    func testGraphQLOperationsRemainIndividualRequests() throws {
+        let first = record("/graphql?query=first", operation: "Payload")
+        let second = record("/graphql?query=second", operation: "Session")
+        let sameNamePath = record("/graphql/Payload")
+        let tree = TrafficPathTree(baseURL: baseURL, records: [first, second, sameNamePath])
+        let graphql = try XCTUnwrap(tree.folders.first)
+
+        XCTAssertEqual(tree.calls.map(\.record.id), [first.id, second.id])
+        XCTAssertEqual(tree.calls.map(\.record.graphQLOperation), ["Payload", "Session"])
+        XCTAssertEqual(tree.calls.map(\.title), ["graphql", "graphql"])
+        XCTAssertEqual(graphql.callCount, 1)
+        XCTAssertTrue(graphql.folders.isEmpty)
+        XCTAssertEqual(graphql.calls.map(\.record.id), [sameNamePath.id])
+    }
+}
+
 final class BodyFormatTests: XCTestCase {
     func testFormBodyDecodesPlusPercentAndDuplicates() {
         let fields = FormEncoding.parse("pageName=PLUS%20LIVE%3AGLOBAL&q=a+b&empty=&tag=1&tag=2&.a")
