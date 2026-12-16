@@ -2,38 +2,39 @@ import AppKit
 import InspectorCore
 import SwiftUI
 
-/// Pigeon's colours, taken from its icon: ivory, ash (the slate behind the pigeon) and white.
-/// Light mode is white with ivory panels and ash text; dark mode is ash with ivory text.
+/// Pigeon's semantic colours from the asset catalog.
 enum Theme {
-    // Icon colours: ivory F2EDE0, ivory shade D4CFC2, ash 4D5969, deep ash 2B3340, ink 333B47.
-    static let bg = dynamic(0xFFFFFF, 0x20262F)
-    static let chrome = dynamic(0xFAF8F2, 0x262D37)
-    static let rail = dynamic(0x2B3340, 0x181D24)
-    static let card = dynamic(0xFFFFFF, 0x2B3340)
-    static let card2 = dynamic(0xF7F4EC, 0x282F3A)
-    static let field = dynamic(0xF2EDE0, 0x333B47)
-    static let line = dynamic(0xE7E2D6, 0x363E4A)
-    static let line2 = dynamic(0xCFC9BB, 0x4D5969)
-    static let text = dynamic(0x2B3340, 0xF2EDE0)
-    static let text2 = dynamic(0x5B6573, 0xC4BFB3)
-    static let text3 = dynamic(0x7A828D, 0x959AA0)
-    /// Selected chips, links and other emphasised text: ash in light mode, ivory in dark mode.
-    static let accent = dynamic(0x4D5969, 0xF2EDE0)
-    /// Filled buttons: deep ash with ivory text, or ivory with ash text.
-    static let primary = dynamic(0x2B3340, 0xF2EDE0)
-    static let onPrimary = dynamic(0xF7F3E8, 0x2B3340)
-    static let ok = dynamic(0x2F7D55, 0x7FC69A)
-    static let warn = dynamic(0xA86412, 0xE8B865)
-    static let bad = dynamic(0xC2413A, 0xEE8A80)
-    static let info = dynamic(0x3767A6, 0x8FB5E6)
-    static let selection = dynamic(0xF2EDE0, 0x3A4352)
-    static let string = dynamic(0x2F7D55, 0x9FD4B0)
-    static let number = dynamic(0x3767A6, 0x9DBFEA)
-    static let literal = dynamic(0x8A4FB8, 0xC9A8E6)
-    static let spark = dynamic(0x4D5969, 0xD4CFC2)
-    static let railText = Color(hex: 0xB9B4A8)
-    static let railOn = Color(hex: 0xF2EDE0)
-    static let railOnBackground = Color(hex: 0xF2EDE0).opacity(0.13)
+    static let bg = Color.Palette.background
+    static let chrome = Color.Palette.chrome
+    static let rail = Color.Palette.rail
+    static let card = Color.Palette.card
+    static let card2 = Color.Palette.secondaryCard
+    static let field = Color.Palette.field
+    static let line = Color.Palette.divider
+    static let line2 = Color.Palette.strongDivider
+    static let text = Color.Palette.primaryText
+    static let text2 = Color.Palette.secondaryText
+    static let text3 = Color.Palette.tertiaryText
+    static let accent = Color.accent
+    static let primary = Color.Palette.primaryButton
+    static let onPrimary = Color.Palette.primaryButtonText
+    static let ok = Color.Palette.success
+    static let warn = Color.Palette.warning
+    static let bad = Color.Palette.error
+    static let info = Color.Palette.info
+    static let selection = Color.Palette.selection
+    static let string = Color.Palette.syntaxString
+    static let number = Color.Palette.syntaxNumber
+    static let literal = Color.Palette.syntaxLiteral
+    static let spark = Color.Palette.sparkline
+
+    static let railText = Color.Palette.railText
+    static let railOn = Color.Palette.railSelectedText
+    static let railOnBackground = Color.Palette.railSelection
+    static let railBadgeText = Color.Palette.railBadgeText
+    static let railAlertBadge = Color.Palette.railAlertBadge
+    static let railSuccess = Color.Palette.railSuccess
+    static let railError = Color.Palette.railError
 
     /// The text colour and the soft background for a status: green, blue, amber or red.
     static func tone(for record: HTTPRecord) -> (fg: Color, bg: Color) {
@@ -44,29 +45,12 @@ enum Theme {
 
     static func tone(status: Int) -> (fg: Color, bg: Color) {
         switch status {
-        case 500...: (bad, dynamic(0xFBE9E6, 0x3E2A2C))
-        case 400..<500: (warn, dynamic(0xFAF0DC, 0x3B3426))
-        case 300..<400: (info, dynamic(0xE6EEF8, 0x26344A))
-        default: (ok, dynamic(0xE6F2EA, 0x243A31))
+        case 500...: (bad, Color.Palette.errorBackground)
+        case 400..<500: (warn, Color.Palette.warningBackground)
+        case 300..<400: (info, Color.Palette.infoBackground)
+        default: (ok, Color.Palette.successBackground)
         }
     }
-
-    static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(hex: dark) : NSColor(hex: light)
-        })
-    }
-}
-
-extension NSColor {
-    convenience init(hex: UInt32) {
-        self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-                  blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-    }
-}
-
-extension Color {
-    init(hex: UInt32) { self.init(nsColor: NSColor(hex: hex)) }
 }
 
 /// Light, dark, or following the Mac. Saved between launches.

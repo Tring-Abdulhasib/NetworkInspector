@@ -115,15 +115,15 @@ private struct RailButton: View {
                         .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                         .padding(.horizontal, 4)
                         .frame(minWidth: 16, minHeight: 15)
-                        .foregroundStyle(screen == .setup ? Color.white : Color(hex: 0x2B3340))
-                        .background(screen == .setup ? Color(hex: 0xC2413A) : Theme.railOn, in: Capsule())
+                        .foregroundStyle(screen == .setup ? Color.white : Theme.railBadgeText)
+                        .background(screen == .setup ? Theme.railAlertBadge : Theme.railOn, in: Capsule())
                         .offset(x: -2, y: 2)
                 }
             }
             .overlay(alignment: .topLeading) {
                 if screen == .traffic {
                     Circle()
-                        .fill(model.isRecording ? Color(hex: 0x7FC69A) : Theme.railText.opacity(0.5))
+                        .fill(model.isRecording ? Theme.railSuccess : Theme.railText.opacity(0.5))
                         .frame(width: 6, height: 6)
                         .offset(x: 7, y: 7)
                         .help(model.isRecording ? "Recording" : "Paused")
@@ -182,7 +182,7 @@ private struct ProxyStatus: View {
         } label: {
             VStack(spacing: 3) {
                 Circle()
-                    .fill(model.proxyError == nil ? Color(hex: 0x7FC69A) : Color(hex: 0xEE8A80))
+                    .fill(model.proxyError == nil ? Theme.railSuccess : Theme.railError)
                     .frame(width: 8, height: 8)
                 Text(":" + String(model.port))
                     .font(.system(size: 9.5, design: .monospaced))
