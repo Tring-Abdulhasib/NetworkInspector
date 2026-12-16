@@ -86,6 +86,8 @@ final class AppModel {
     // MARK: Traffic
 
     private(set) var records: [HTTPRecord] = []
+    /// Advances when a batch of live traffic adds calls to the list.
+    private(set) var liveAppendRevision = 0
     /// The Composer tab's requests.
     let composer = ComposerModel(fileURL: AppModel.supportDirectory.appendingPathComponent("composer.json"))
     @ObservationIgnored private var recordIndex: [UUID: Int] = [:]
@@ -315,11 +317,13 @@ final class AppModel {
     private func drainEvents() {
         let events = eventBuffer.drain()
         guard !events.isEmpty, isRecording else { return }
+        var appended = false
         for event in events {
             switch event {
             case .started(let record):
                 recordIndex[record.id] = records.count
                 records.append(record)
+                appended = true
                 learnDevice(from: record)
                 attribution.add(id: record.id, device: DeviceName.group(for: record), date: record.startedAt,
                                 localApp: Self.localAppName(of: record),
@@ -335,6 +339,7 @@ final class AppModel {
             records.removeFirst(records.count - Self.maxRecords)
             rebuildIndex()
         }
+        if appended { liveAppendRevision &+= 1 }
     }
 
     private func rebuildIndex() {

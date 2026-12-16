@@ -59,12 +59,25 @@ struct TrafficView: View {
 
 private struct DetailArea: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let record = model.selectedRecord {
-            RecordDetailView(record: record)
-        } else {
-            TrafficPlaceholder()
+        let record = model.selectedRecord
+        let animatesSelection = !reduceMotion
+        ZStack {
+            if let record {
+                RecordDetailView(record: record)
+            } else {
+                TrafficPlaceholder()
+            }
+        }
+        .keyframeAnimator(initialValue: 1.0, trigger: animatesSelection ? record?.id : nil) { content, opacity in
+            content.opacity(animatesSelection ? opacity : 1)
+        } keyframes: { _ in
+            KeyframeTrack(\.self) {
+                MoveKeyframe(0.6)
+                CubicKeyframe(1, duration: 0.18)
+            }
         }
     }
 }
@@ -827,6 +840,7 @@ private enum ListItem: Identifiable {
 
 private struct CallList: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pinnedExpanded = true
     @FocusState private var listFocused: Bool
 
@@ -850,7 +864,9 @@ private struct CallList: View {
                 if !hosts.isEmpty {
                     let anyOpen = hosts.contains { model.isExpanded(.host($0.baseURL)) }
                     Button(anyOpen ? "Collapse all" : "Expand all") {
-                        if anyOpen { model.collapseAllBranches(in: hosts) } else { model.expandAllBranches(in: hosts) }
+                        animateDisclosure {
+                            if anyOpen { model.collapseAllBranches(in: hosts) } else { model.expandAllBranches(in: hosts) }
+                        }
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
@@ -889,6 +905,7 @@ private struct CallList: View {
                             }
                         }
                         .padding(.vertical, 4)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.liveAppendRevision)
                     }
                     .coordinateSpace(name: "calls")
                     .onPreferenceChange(ListOffsetKey.self) { offset in
@@ -1015,27 +1032,27 @@ private struct CallList: View {
                 .foregroundStyle(Theme.text2)
                 .padding(.horizontal, 14)
                 .frame(height: 30)
-                .background(Theme.card2)
                 .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .modifier(TrafficRowBackground(base: Theme.card2, highlight: Theme.field))
         case .host(let group, let expanded):
             HostRow(group: group, expanded: expanded) {
-                model.setExpanded(.host(group.baseURL), !expanded)
+                animateDisclosure { model.setExpanded(.host(group.baseURL), !expanded) }
             }
             .contextMenu {
-                Button("Expand All") { model.expandBranch(group) }
+                Button("Expand All") { animateDisclosure { model.expandBranch(group) } }
                 Divider()
                 CallMenu(id: TrafficRow.hostPrefix + group.baseURL)
             }
         case .folder(let folder, let depth, let expanded):
             PathFolderRow(folder: folder, indent: treeIndent(depth), expanded: expanded) {
-                model.setExpanded(.folder(folder.id), !expanded)
+                animateDisclosure { model.setExpanded(.folder(folder.id), !expanded) }
             }
             .contextMenu {
-                Button("Expand All") { model.expandBranch(folder) }
+                Button("Expand All") { animateDisclosure { model.expandBranch(folder) } }
             }
         case .call(let record, let id, let indent, let showsHost, let pathLabel):
             CallRow(record: record, indent: indent, showsHost: showsHost, pathLabel: pathLabel,
@@ -1047,6 +1064,10 @@ private struct CallList: View {
             }
             .contextMenu { CallMenu(id: id) }
         }
+    }
+
+    private func animateDisclosure(_ change: () -> Void) {
+        withAnimation(reduceMotion ? nil : .snappy, change)
     }
 
     private func move(by step: Int, in items: [ListItem], proxy: ScrollViewProxy) -> KeyPress.Result {
@@ -1068,6 +1089,19 @@ private struct ListOffsetKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+private struct TrafficRowBackground: ViewModifier {
+    var selected = false
+    var base = Color.clear
+    var highlight = Theme.card2
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(selected ? Theme.selection : (hovering ? highlight : base))
+            .onHover { hovering = $0 }
+    }
+}
+
 /// A captured call with its request metadata, displayed on one line.
 private struct CallRow: View {
     @Environment(AppModel.self) private var model
@@ -1078,13 +1112,12 @@ private struct CallRow: View {
     let selected: Bool
     let select: () -> Void
     let open: () -> Void
-    @State private var hovering = false
 
     var body: some View {
         Button(action: select) { content }
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture(count: 2).onEnded { open() })
-            .onHover { hovering = $0 }
+            .modifier(TrafficRowBackground(selected: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityAction(named: "Open in Composer", open)
     }
@@ -1148,7 +1181,6 @@ private struct CallRow: View {
         .padding(.leading, indent)
         .padding(.trailing, 14)
         .frame(height: 27)
-        .background(selected ? Theme.selection : hovering ? Theme.card2 : Color.clear)
         .contentShape(Rectangle())
     }
 
@@ -1298,6 +1330,7 @@ private struct PathFolderRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(TrafficRowBackground())
         .help("\(folder.id.baseURL)\(folder.id.path)")
         .accessibilityLabel(folder.title)
         .accessibilityValue(expanded ? "Expanded, \(folder.callCount) calls" : "Collapsed, \(folder.callCount) calls")
@@ -1341,6 +1374,7 @@ private struct HostRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(TrafficRowBackground())
     }
 }
 
