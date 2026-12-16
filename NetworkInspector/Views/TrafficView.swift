@@ -9,16 +9,10 @@ struct TrafficView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("callListWidth") private var listWidth = 500.0
     @State private var dragStart: Double?
-    @State private var expandedForDevice: String?
-
-    private var cardsAreCompact: Bool {
-        !model.showsDeviceCards || model.cardsAutoCollapsed
-            || (model.deviceFilter != nil && model.deviceFilter != expandedForDevice)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
-            TrafficTop(cardsAreCompact: cardsAreCompact, toggleCards: toggleCards)
+            TrafficTop()
             VStack(spacing: 0) {
                 if model.activeRuleCount > 0 {
                     OverridesBanner(count: model.activeRuleCount)
@@ -32,16 +26,8 @@ struct TrafficView: View {
             }
             .geometryGroup()
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: cardsAreCompact)
-        .onChange(of: model.deviceFilter) { _, _ in expandedForDevice = nil }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.cardsAreCompact)
         .background(Theme.bg)
-    }
-
-    private func toggleCards() {
-        let expand = cardsAreCompact
-        model.showsDeviceCards = expand
-        model.cardsAutoCollapsed = false
-        expandedForDevice = expand ? model.deviceFilter : nil
     }
 
     private var splitContent: some View {
@@ -114,8 +100,6 @@ private struct TrafficPlaceholder: View {
 
 private struct TrafficTop: View {
     @Environment(AppModel.self) private var model
-    let cardsAreCompact: Bool
-    let toggleCards: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -155,14 +139,14 @@ private struct TrafficTop: View {
                 Button("Clear") { model.clearTraffic() }
                     .buttonStyle(.header)
                     .help("Clear traffic (⌘K)")
-                Button(cardsAreCompact ? "Show cards" : "Collapse cards", action: toggleCards)
+                Button(model.cardsAreCompact ? "Show cards" : "Collapse cards", action: model.toggleDeviceCards)
                     .buttonStyle(.header)
                     .foregroundStyle(Theme.text2)
                     .disabled(model.records.isEmpty)
             }
             .pigeonGlassGroup()
             if !model.records.isEmpty {
-                DeviceStrip(compact: cardsAreCompact)
+                DeviceStrip(compact: model.cardsAreCompact)
             }
         }
         .padding(.horizontal, 18)
@@ -220,14 +204,14 @@ private struct DeviceStrip: View {
                     if compact {
                         DeviceChip(title: "All devices", perMinute: model.allPerMinute, errors: model.errorCount,
                                    pinned: false, selected: model.deviceFilter == nil, geometry: geometry(for: .allDevices)) {
-                            model.deviceFilter = nil
+                            model.selectDevice(nil)
                         }
                         .help("Show every device's calls")
                         ForEach(devices.shown) { summary in
                             DeviceChip(title: summary.name, perMinute: summary.perMinute, errors: summary.errors,
                                        pinned: summary.isPinned, selected: model.deviceFilter == summary.id,
                                        geometry: geometry(for: .device(summary.id))) {
-                                model.deviceFilter = summary.id
+                                model.selectDevice(summary.id)
                             }
                             .contextMenu { DeviceMenu(summary: summary) }
                             .help([summary.name, summary.detail].compactMap { $0 }.joined(separator: " · "))
@@ -323,7 +307,7 @@ private struct MoreDevices: View {
                 } label: {
                     Text(MoreMenuText.label(name: summary.name, pinned: summary.isPinned, count: summary.count, errors: summary.errors))
                 } primaryAction: {
-                    model.deviceFilter = summary.id
+                    model.selectDevice(summary.id)
                 }
             }
             if !model.hiddenDevices.isEmpty {
@@ -564,7 +548,7 @@ private struct AllDevicesCard: View {
         let devices = model.deviceSummaries.count
         let apps = model.apps.count
         Button {
-            model.deviceFilter = nil
+            model.selectDevice(nil)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 geometry.title("All devices").font(.system(size: 12.5, weight: .semibold))
@@ -590,31 +574,40 @@ private struct DeviceCard: View {
     var body: some View {
         let idle = summary.isIdle
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                geometry.title(summary.name).font(.system(size: 12.5, weight: .semibold))
-                if summary.isPinned {
-                    Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent).help("Pinned")
+            Button {
+                model.selectDevice(summary.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        geometry.title(summary.name).font(.system(size: 12.5, weight: .semibold))
+                        if summary.isPinned {
+                            Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent).help("Pinned")
+                        }
+                        Spacer(minLength: 22)
+                    }
+                    Text([summary.detail].compactMap { $0 }.first ?? " ")
+                        .font(.system(size: 11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.middle)
+                    if idle {
+                        Text("Idle: no calls in the last \(AppModel.sparklineMinutes) minutes")
+                            .font(.system(size: 12)).foregroundStyle(Theme.text2)
+                            .frame(maxHeight: .infinity, alignment: .center)
+                    } else {
+                        Sparkline(values: summary.perMinute,
+                                  color: summary.errors > 0 && summary.errors * 4 > summary.count ? Theme.bad : Theme.spark)
+                            .frame(height: 24)
+                    }
+                    StatLine(count: summary.count, errors: summary.errors, p50: summary.p50, geometry: geometry)
                 }
-                Spacer(minLength: 22)
+                .contentShape(Rectangle())
             }
-            Text([summary.detail].compactMap { $0 }.first ?? " ")
-                .font(.system(size: 11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.middle)
-            if idle {
-                Text("Idle: no calls in the last \(AppModel.sparklineMinutes) minutes")
-                    .font(.system(size: 12)).foregroundStyle(Theme.text2)
-                    .frame(maxHeight: .infinity, alignment: .center)
-            } else {
-                Sparkline(values: summary.perMinute,
-                          color: summary.errors > 0 && summary.errors * 4 > summary.count ? Theme.bad : Theme.spark)
-                    .frame(height: 24)
-            }
-            StatLine(count: summary.count, errors: summary.errors, p50: summary.p50, geometry: geometry)
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(model.deviceFilter == summary.id ? .isSelected : [])
             if !idle {
                 HStack(spacing: 0) {
                     ForEach(Array(summary.topApps.prefix(3).enumerated()), id: \.element.key) { index, app in
                         if index > 0 { Text(" · ").foregroundStyle(Theme.text3) }
                         Button {
-                            model.deviceFilter = summary.id
+                            model.selectDevice(summary.id)
                             model.appFilter = app.key
                         } label: {
                             Text("\(app.name) \(app.count)").foregroundStyle(Theme.text3)
@@ -640,7 +633,7 @@ private struct DeviceCard: View {
             .padding(7)
             .help("Pin, show only, merge apps, export or hide")
         }
-        .onTapGesture { model.deviceFilter = summary.id }
+        .onTapGesture { model.selectDevice(summary.id) }
         .contextMenu { DeviceMenu(summary: summary) }
         .help([summary.name, summary.detail].compactMap { $0 }.joined(separator: " · "))
     }
@@ -677,7 +670,7 @@ private struct DeviceMenu: View {
 
     var body: some View {
         PinButton(kind: .device, id: summary.id, noun: "Device")
-        Button("Show Only This Device") { model.deviceFilter = summary.id }
+        Button("Show Only This Device") { model.selectDevice(summary.id) }
         Divider()
         let apps = model.apps
         Menu("Merge Apps") {
@@ -893,8 +886,7 @@ private struct CallList: View {
                     .coordinateSpace(name: "calls")
                     .onPreferenceChange(ListOffsetKey.self) { offset in
                         Task { @MainActor in
-                            if offset < -24, !model.cardsAutoCollapsed, model.showsDeviceCards { model.cardsAutoCollapsed = true }
-                            if offset > -2, model.cardsAutoCollapsed { model.cardsAutoCollapsed = false }
+                            model.updateCardScrollState(offset: offset)
                         }
                     }
                     .focusable()

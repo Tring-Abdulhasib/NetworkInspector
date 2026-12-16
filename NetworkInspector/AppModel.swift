@@ -87,16 +87,21 @@ final class AppModel {
     var selectedRecordID: UUID?
     var screen: Screen = .traffic
     /// Show only one device's calls (its group, see `DeviceName`), or one app's (its key).
-    var deviceFilter: String?
+    var deviceFilter: String? {
+        didSet {
+            if oldValue != deviceFilter { expandedForDevice = nil }
+        }
+    }
     var appFilter: String?
     /// The traffic filter, in `TrafficQuery`'s language.
     var searchText = ""
     /// Devices whose calls are left out unless the device is picked. Saved between launches.
     private(set) var hiddenDevices: Set<String> { didSet { defaults.set(Array(hiddenDevices), forKey: "hiddenDevices") } }
     var detailLayout: DetailLayout { didSet { defaults.set(detailLayout.rawValue, forKey: "detailLayout") } }
-    var showsDeviceCards: Bool { didSet { defaults.set(showsDeviceCards, forKey: "showsDeviceCards") } }
-    /// The cards shrink to chips while the call list is scrolled down, and come back at the top. Not saved.
-    var cardsAutoCollapsed = false
+    private var showsDeviceCards: Bool { didSet { defaults.set(showsDeviceCards, forKey: "showsDeviceCards") } }
+    private var expandedForDevice: String?
+    private enum CardScrollState { case atTop, scrolled, expandedWhileScrolled }
+    private var cardScrollState: CardScrollState = .atTop
     var appearance: Appearance {
         didSet {
             defaults.set(appearance.rawValue, forKey: "appearance")
@@ -391,6 +396,41 @@ final class AppModel {
     var isFiltering: Bool {
         deviceFilter != nil || appFilter != nil || showPinnedOnly || hideNoise
             || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    var cardsAreCompact: Bool {
+        !showsDeviceCards || cardScrollState == .scrolled
+            || (deviceFilter != nil && deviceFilter != expandedForDevice)
+    }
+
+    func selectDevice(_ group: String?) {
+        deviceFilter = group
+        expandedForDevice = nil
+        if group == nil { showDeviceCards() }
+    }
+
+    func toggleDeviceCards() {
+        if cardsAreCompact {
+            showDeviceCards()
+            expandedForDevice = deviceFilter
+        } else {
+            showsDeviceCards = false
+            expandedForDevice = nil
+        }
+    }
+
+    private func showDeviceCards() {
+        if !showsDeviceCards { showsDeviceCards = true }
+        if cardScrollState == .scrolled { cardScrollState = .expandedWhileScrolled }
+    }
+
+    func updateCardScrollState(offset: CGFloat) {
+        // An explicit expansion while scrolled lasts until the list returns to the top.
+        if offset > -2, cardScrollState != .atTop {
+            cardScrollState = .atTop
+        } else if offset < -24, cardScrollState == .atTop {
+            cardScrollState = .scrolled
+        }
     }
 
     func resetFilters() {
