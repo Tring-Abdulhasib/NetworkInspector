@@ -30,10 +30,14 @@ struct RecordDetailView: View {
                         CallTitle(record: record)
                         CallActions(record: record)
                         if model.detailLayout == .sideBySide {
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top),
-                                                GridItem(.flexible(), alignment: .top)],
-                                      alignment: .leading, spacing: 12) {
-                                ForEach(parts) { part in section(part, query: query) }
+                            HStack(alignment: .top, spacing: 12) {
+                                ForEach(0..<2) { column in
+                                    let columnParts = stride(from: column, to: parts.count, by: 2).map { parts[$0] }
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        ForEach(columnParts) { part in section(part, query: query) }
+                                    }
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         } else {
                             ForEach(parts) { part in section(part, query: query) }
