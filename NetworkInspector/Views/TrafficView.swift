@@ -95,6 +95,12 @@ private struct TrafficPlaceholder: View {
 
 private struct TrafficTop: View {
     @Environment(AppModel.self) private var model
+    @State private var expandedForDevice: String?
+
+    private var cardsAreCompact: Bool {
+        !model.showsDeviceCards || model.cardsAutoCollapsed
+            || (model.deviceFilter != nil && model.deviceFilter != expandedForDevice)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -134,13 +140,11 @@ private struct TrafficTop: View {
                 Button("Clear") { model.clearTraffic() }
                     .buttonStyle(.header)
                     .help("Clear traffic (⌘K)")
-                Button(model.showsDeviceCards && !model.cardsAutoCollapsed ? "Collapse cards" : "Show cards") {
-                    if model.cardsAutoCollapsed {
-                        model.cardsAutoCollapsed = false
-                        model.showsDeviceCards = true
-                    } else {
-                        model.showsDeviceCards.toggle()
-                    }
+                Button(cardsAreCompact ? "Show cards" : "Collapse cards") {
+                    let expand = cardsAreCompact
+                    model.showsDeviceCards = expand
+                    model.cardsAutoCollapsed = false
+                    expandedForDevice = expand ? model.deviceFilter : nil
                 }
                 .buttonStyle(.header)
                 .foregroundStyle(Theme.text2)
@@ -148,7 +152,7 @@ private struct TrafficTop: View {
             }
             .pigeonGlassGroup()
             if !model.records.isEmpty {
-                DeviceStrip()
+                DeviceStrip(compact: cardsAreCompact)
             }
         }
         .padding(.horizontal, 18)
@@ -156,6 +160,7 @@ private struct TrafficTop: View {
         .padding(.bottom, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
         .animation(.default, value: model.fileMessage)
+        .onChange(of: model.deviceFilter) { _, _ in expandedForDevice = nil }
     }
 
     private var scope: String {
@@ -192,9 +197,11 @@ private struct OverridesBanner: View {
 /// first, then the busiest, and always the chosen one); the rest are in its More menu.
 private struct DeviceStrip: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var namespace
+    let compact: Bool
 
     var body: some View {
-        let compact = !model.showsDeviceCards || model.cardsAutoCollapsed || model.deviceFilter != nil
         let devices = AppModel.upfront(
             model.deviceSummaries.sorted { ($0.isPinned ? 0 : 1, -$0.count, $0.name) < ($1.isPinned ? 0 : 1, -$1.count, $1.name) },
             selected: model.deviceFilter)
@@ -204,21 +211,22 @@ private struct DeviceStrip: View {
                 StripSection(title: "Devices") {
                     if compact {
                         DeviceChip(title: "All devices", perMinute: model.allPerMinute, errors: model.errorCount,
-                                   pinned: false, selected: model.deviceFilter == nil) {
+                                   pinned: false, selected: model.deviceFilter == nil, geometry: geometry(for: .allDevices)) {
                             model.deviceFilter = nil
                         }
                         .help("Show every device's calls")
                         ForEach(devices.shown) { summary in
                             DeviceChip(title: summary.name, perMinute: summary.perMinute, errors: summary.errors,
-                                       pinned: summary.isPinned, selected: model.deviceFilter == summary.id) {
+                                       pinned: summary.isPinned, selected: model.deviceFilter == summary.id,
+                                       geometry: geometry(for: .device(summary.id))) {
                                 model.deviceFilter = summary.id
                             }
                             .contextMenu { DeviceMenu(summary: summary) }
                             .help([summary.name, summary.detail].compactMap { $0 }.joined(separator: " · "))
                         }
                     } else {
-                        AllDevicesCard()
-                        ForEach(devices.shown) { DeviceCard(summary: $0) }
+                        AllDevicesCard(geometry: geometry(for: .allDevices))
+                        ForEach(devices.shown) { DeviceCard(summary: $0, geometry: geometry(for: .device($0.id))) }
                     }
                     if !devices.more.isEmpty || !model.hiddenDevices.isEmpty {
                         MoreDevices(more: devices.more, tall: !compact)
@@ -228,21 +236,53 @@ private struct DeviceStrip: View {
                 StripSection(title: model.deviceFilter.map { "Apps on " + model.deviceLabel(for: $0) } ?? "Apps") {
                     if compact {
                         DeviceChip(title: "All apps", perMinute: nil, errors: nil, pinned: false,
-                                   selected: model.appFilter == nil) {
+                                   selected: model.appFilter == nil, geometry: geometry(for: .allApps)) {
                             model.appFilter = nil
                         }
                         .help("Show every app's calls")
-                        ForEach(apps.shown) { app in AppChip(app: app) }
+                        ForEach(apps.shown) { app in AppChip(app: app, geometry: geometry(for: .app(app.id))) }
                         if !apps.more.isEmpty { MoreApps(more: apps.more) }
                     } else {
-                        AppsCard(shown: apps.shown, more: apps.more)
+                        AppsCard(shown: apps.shown, more: apps.more, namespace: namespace)
                     }
                 }
             }
             .pigeonGlassGroup()
             .padding(.bottom, 2)
         }
-        .animation(.snappy(duration: 0.2), value: compact)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: compact)
+    }
+
+    private func geometry(for item: StripItemGeometry.Item) -> StripItemGeometry {
+        StripItemGeometry(item: item, namespace: namespace)
+    }
+}
+
+private struct StripItemGeometry {
+    enum Item: Hashable {
+        case allDevices, device(String), allApps, app(String)
+    }
+
+    private struct Key: Hashable {
+        enum Element: Hashable { case title, errors }
+        let item: Item
+        let element: Element
+    }
+
+    let item: Item
+    let namespace: Namespace.ID
+
+    func title(_ title: String) -> some View {
+        Text(title)
+            .lineLimit(1)
+            .matchedGeometryEffect(id: Key(item: item, element: .title), in: namespace, properties: .position, anchor: .leading)
+    }
+
+    func errorCount(_ count: Int, zeroColor: Color = Theme.text2) -> some View {
+        Text(String(count))
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(count > 0 ? Theme.bad : zeroColor)
+            .matchedGeometryEffect(id: Key(item: item, element: .errors), in: namespace, properties: .position, anchor: .trailing)
     }
 }
 
@@ -371,10 +411,11 @@ private struct AppItemMenu: View {
 private struct AppChip: View {
     @Environment(AppModel.self) private var model
     let app: AppModel.AppSummary
+    let geometry: StripItemGeometry
 
     var body: some View {
         DeviceChip(title: app.name, perMinute: app.perMinute, errors: app.errors, pinned: app.isPinned,
-                   selected: model.appFilter == app.id) {
+                   selected: model.appFilter == app.id, geometry: geometry) {
             model.appFilter = model.appFilter == app.id ? nil : app.id
         }
         .contextMenu { AppItemMenu(app: app) }
@@ -388,13 +429,14 @@ private struct AppsCard: View {
     @Environment(AppModel.self) private var model
     let shown: [AppModel.AppSummary]
     let more: [AppModel.AppSummary]
+    let namespace: Namespace.ID
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            row(name: "All apps", count: model.appSummaries.reduce(0) { $0 + $1.count }, errors: nil, pinned: false,
+            row(item: .allApps, name: "All apps", count: model.appSummaries.reduce(0) { $0 + $1.count }, errors: nil, pinned: false,
                 selected: model.appFilter == nil) { model.appFilter = nil }
             ForEach(shown) { app in
-                row(name: app.name, count: app.count, errors: app.errors, pinned: app.isPinned,
+                row(item: .app(app.id), name: app.name, count: app.count, errors: app.errors, pinned: app.isPinned,
                     selected: model.appFilter == app.id) {
                     model.appFilter = model.appFilter == app.id ? nil : app.id
                 }
@@ -433,18 +475,17 @@ private struct AppsCard: View {
         .card(padding: 0)
     }
 
-    private func row(name: String, count: Int, errors: Int?, pinned: Bool, selected: Bool,
+    private func row(item: StripItemGeometry.Item, name: String, count: Int, errors: Int?, pinned: Bool, selected: Bool,
                      action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let geometry = StripItemGeometry(item: item, namespace: namespace)
+        return Button(action: action) {
             HStack(spacing: 6) {
                 if pinned { Image(systemName: "pin.fill").font(.system(size: 8.5)).foregroundStyle(Theme.accent) }
-                Text(name).font(.system(size: 12, weight: selected ? .semibold : .regular)).lineLimit(1)
+                geometry.title(name).font(.system(size: 12, weight: selected ? .semibold : .regular))
                 Spacer(minLength: 6)
                 Text(count.formatted()).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text2)
                 if let errors {
-                    Text(String(errors))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(errors > 0 ? Theme.bad : Theme.text3)
+                    geometry.errorCount(errors, zeroColor: Theme.text3)
                         .frame(minWidth: 18, alignment: .trailing)
                         .help("\(errors) failed")
                 }
@@ -466,18 +507,17 @@ private struct DeviceChip: View {
     let errors: Int?
     let pinned: Bool
     let selected: Bool
+    let geometry: StripItemGeometry
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
                 if pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent) }
-                Text(title).lineLimit(1)
+                geometry.title(title)
                 if let perMinute { Sparkline(values: perMinute).frame(width: 44, height: 12) }
                 if let errors {
-                    Text(String(errors))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(errors > 0 ? Theme.bad : Theme.text2)
+                    geometry.errorCount(errors)
                         .help("\(errors) failed")
                 }
             }
@@ -511,6 +551,7 @@ private struct DeviceCardFrame: ViewModifier {
 
 private struct AllDevicesCard: View {
     @Environment(AppModel.self) private var model
+    let geometry: StripItemGeometry
 
     var body: some View {
         let devices = model.deviceSummaries.count
@@ -519,11 +560,12 @@ private struct AllDevicesCard: View {
             model.deviceFilter = nil
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("All devices").font(.system(size: 12.5, weight: .semibold))
+                geometry.title("All devices").font(.system(size: 12.5, weight: .semibold))
                 Text(devices == 1 ? "1 device" : "Every device and simulator · \(devices)")
                     .font(.system(size: 11)).foregroundStyle(Theme.text3).lineLimit(1)
                 Sparkline(values: model.allPerMinute).frame(height: 24)
-                StatLine(count: model.records.count, errors: model.errorCount, p50: AppModel.median(model.records.compactMap(\.duration)))
+                StatLine(count: model.records.count, errors: model.errorCount,
+                         p50: AppModel.median(model.records.compactMap(\.duration)), geometry: geometry)
                 Text("\(apps) app\(apps == 1 ? "" : "s")").font(.system(size: 11)).foregroundStyle(Theme.text3)
             }
             .modifier(DeviceCardFrame(selected: model.deviceFilter == nil))
@@ -536,11 +578,13 @@ private struct AllDevicesCard: View {
 private struct DeviceCard: View {
     @Environment(AppModel.self) private var model
     let summary: AppModel.DeviceSummary
+    let geometry: StripItemGeometry
 
     var body: some View {
+        let idle = summary.isIdle
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                Text(summary.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                geometry.title(summary.name).font(.system(size: 12.5, weight: .semibold))
                 if summary.isPinned {
                     Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent).help("Pinned")
                 }
@@ -548,7 +592,7 @@ private struct DeviceCard: View {
             }
             Text([summary.detail].compactMap { $0 }.first ?? " ")
                 .font(.system(size: 11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.middle)
-            if summary.isIdle {
+            if idle {
                 Text("Idle: no calls in the last \(AppModel.sparklineMinutes) minutes")
                     .font(.system(size: 12)).foregroundStyle(Theme.text2)
                     .frame(maxHeight: .infinity, alignment: .center)
@@ -556,7 +600,9 @@ private struct DeviceCard: View {
                 Sparkline(values: summary.perMinute,
                           color: summary.errors > 0 && summary.errors * 4 > summary.count ? Theme.bad : Theme.spark)
                     .frame(height: 24)
-                StatLine(count: summary.count, errors: summary.errors, p50: summary.p50)
+            }
+            StatLine(count: summary.count, errors: summary.errors, p50: summary.p50, geometry: geometry)
+            if !idle {
                 HStack(spacing: 0) {
                     ForEach(Array(summary.topApps.prefix(3).enumerated()), id: \.element.key) { index, app in
                         if index > 0 { Text(" · ").foregroundStyle(Theme.text3) }
@@ -597,12 +643,16 @@ private struct StatLine: View {
     let count: Int
     let errors: Int
     let p50: TimeInterval?
+    let geometry: StripItemGeometry
 
     var body: some View {
         HStack(spacing: 10) {
             (Text(count.formatted()).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.text) + Text(" calls"))
-            (Text(String(errors)).font(.system(size: 11, design: .monospaced)).foregroundColor(errors > 0 ? Theme.bad : Theme.text2)
-                + Text(" errors"))
+            HStack(spacing: 3) {
+                geometry.errorCount(errors)
+                Text("errors")
+            }
+            .accessibilityElement(children: .combine)
             if let p50 {
                 (Text("p50 ") + Text(Format.milliseconds(p50)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.text))
             }
