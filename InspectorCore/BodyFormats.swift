@@ -30,6 +30,8 @@ public struct KeyValue: Equatable, Sendable {
 
 /// The ways a body can be shown. Which ones apply depends on the content.
 public enum BodyFormat: String, CaseIterable, Sendable {
+    /// JSON as a folding outline of keys and values.
+    case tree = "Tree"
     /// Decoded key/value rows: form fields, or JSON flattened to paths such as `data.items[0].id`.
     case table = "Table"
     /// Form fields decoded, one `name = value` per line: easy to read and copy.
@@ -81,7 +83,7 @@ public struct BodyContent: Sendable {
     public var availableFormats: [BodyFormat] {
         if data.isEmpty { return [] }
         if isImage { return [.image, .hex] }
-        if isJSON { return [.json, .table, .raw, .hex] }
+        if isJSON { return [.tree, .json, .table, .raw, .hex] }
         if formFields != nil { return [.table, .decoded, .raw, .hex] }
         if text != nil { return [.raw, .hex] }
         return [.hex]
@@ -98,7 +100,7 @@ public struct BodyContent: Sendable {
         switch format {
         case .table, .decoded:
             return tableRows.map { "\($0.name) = \($0.value)" }.joined(separator: "\n")
-        case .json:
+        case .json, .tree:
             guard let jsonBox,
                   let pretty = try? JSONSerialization.data(withJSONObject: jsonBox.value, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             else { return text }
@@ -110,6 +112,13 @@ public struct BodyContent: Sendable {
         case .image:
             return nil
         }
+    }
+
+    /// The JSON as an outline, for the Tree format.
+    public var jsonTree: [JSONNode] {
+        guard let jsonBox else { return [] }
+        var builder = JSONNode.Builder()
+        return builder.children(of: jsonBox.value, depth: 0, path: "")
     }
 
     /// The table rows as a JSON object, for pasting into tools or tests.
@@ -360,5 +369,67 @@ public enum JSONSyntaxHighlighter {
         let end = index + length
         guard end == count || !isIdentifierByte(bytes[end]) else { return nil }
         return length
+    }
+}
+
+/// One key or array item of a JSON body, for the Tree format.
+public struct JSONNode: Identifiable, Sendable, Equatable {
+    public enum Kind: Sendable { case object, array, string, number, literal }
+
+    public let id: Int
+    public let key: String
+    /// `data.items[0].id`, for copying.
+    public let path: String
+    public let kind: Kind
+    /// The value as shown: `"text"`, `42`, `true`, `null`, or `{ 3 fields }` / `[ 12 items ]` for containers.
+    public let value: String
+    public let depth: Int
+    public let children: [JSONNode]?
+
+    /// Builds at most `limit` nodes, so a huge body can't stall the window; the rest is cut.
+    struct Builder {
+        static let limit = 20_000
+        var next = 0
+
+        mutating func children(of value: Any, depth: Int, path: String) -> [JSONNode] {
+            if let object = value as? [String: Any] {
+                return object.keys.sorted().compactMap { key in
+                    node(key: key, path: path.isEmpty ? key : "\(path).\(key)", value: object[key]!, depth: depth)
+                }
+            }
+            if let array = value as? [Any] {
+                return array.enumerated().compactMap { index, item in
+                    node(key: "[\(index)]", path: "\(path)[\(index)]", value: item, depth: depth)
+                }
+            }
+            return []
+        }
+
+        private mutating func node(key: String, path: String, value: Any, depth: Int) -> JSONNode? {
+            guard next < Self.limit else { return nil }
+            let id = next
+            next += 1
+            if let object = value as? [String: Any] {
+                return JSONNode(id: id, key: key, path: path, kind: .object,
+                                value: "{ \(object.count) field\(object.count == 1 ? "" : "s") }", depth: depth,
+                                children: children(of: object, depth: depth + 1, path: path))
+            }
+            if let array = value as? [Any] {
+                return JSONNode(id: id, key: key, path: path, kind: .array,
+                                value: "[ \(array.count) item\(array.count == 1 ? "" : "s") ]", depth: depth,
+                                children: children(of: array, depth: depth + 1, path: path))
+            }
+            if let string = value as? String {
+                return JSONNode(id: id, key: key, path: path, kind: .string, value: "\"\(string)\"", depth: depth, children: nil)
+            }
+            if value is NSNull { return JSONNode(id: id, key: key, path: path, kind: .literal, value: "null", depth: depth, children: nil) }
+            if let number = value as? NSNumber {
+                if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                    return JSONNode(id: id, key: key, path: path, kind: .literal, value: number.boolValue ? "true" : "false", depth: depth, children: nil)
+                }
+                return JSONNode(id: id, key: key, path: path, kind: .number, value: number.stringValue, depth: depth, children: nil)
+            }
+            return JSONNode(id: id, key: key, path: path, kind: .literal, value: String(describing: value), depth: depth, children: nil)
+        }
     }
 }

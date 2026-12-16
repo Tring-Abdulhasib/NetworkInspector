@@ -3,175 +3,312 @@ import CoreImage.CIFilterBuiltins
 import InspectorCore
 import SwiftUI
 
+/// Setup: a sidebar of sections, each with its state, and the chosen section on the right.
 struct SetupView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("setupPage") private var page: SetupPage = .proxy
 
     var body: some View {
-        Form {
-            DevicesSection(model: model)
-            AppleTVInstallSection(model: model)
-            MacSection(model: model)
-            SimulatorsSection(model: model)
-            ProxySection(model: model)
-            AgentsSection(model: model)
-            DecryptionSection(model: model)
-        }
-        .formStyle(.grouped)
-        .navigationTitle("Setup")
-    }
-}
-
-// MARK: - iPhone & Apple TV
-
-/// Installs the profile on Apple TVs paired with Xcode, with no typing on the TV.
-private struct AppleTVInstallSection: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        Section {
-            if model.pairedTVs.isEmpty {
-                Text(model.isLookingUpTVs ? "Looking for paired Apple TVs…" : "No Apple TV is paired with this Mac yet.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(model.pairedTVs) { tv in
-                HStack {
-                    Image(systemName: "appletv")
-                        .foregroundStyle(tv.isReachable ? Color.primary : Color.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(tv.name)
-                        Text([tv.osVersion.map { "tvOS \($0)" }, tv.isReachable ? "awake" : "asleep or unreachable"]
-                            .compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            SetupSidebar(page: $page)
+            Rectangle().fill(Theme.line).frame(width: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    let state = page.state(model)
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(page.title).font(.system(size: 16, weight: .semibold))
+                            Text(page.summary).font(.system(size: 12)).foregroundStyle(Theme.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 12)
+                        HStack(spacing: 5) {
+                            Circle().fill(state.color).frame(width: 7, height: 7)
+                            Text(state.text).font(.system(size: 12)).foregroundStyle(state.color)
+                        }
                     }
-                    Spacer()
-                    status(for: tv)
-                    Button("Install Profile") { model.installProfile(on: tv) }
-                        .disabled(model.tvInstallStatus[tv.id] == .installing)
-                        .help(tv.isReachable ? "Install or replace the profile on \(tv.name)"
-                                             : "\(tv.name) looks asleep. Wake it with the remote first; trying anyway is fine.")
+                    switch page {
+                    case .proxy: ProxySection(model: model)
+                    case .mac: MacSection(model: model)
+                    case .simulators: SimulatorsSection(model: model)
+                    case .profile: DevicesSection(model: model)
+                    case .appleTV: AppleTVInstallSection(model: model)
+                    case .decryption: DecryptionSection(model: model)
+                    case .agents: AgentsSection(model: model)
+                    }
                 }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
-                Button("Refresh") { model.refreshPairedTVs() }
-                    .disabled(model.isLookingUpTVs)
-                Button("Install on All Awake TVs") { model.installProfileOnAwakeTVs() }
-                    .disabled(!model.pairedTVs.contains(where: \.isReachable))
-                if model.isLookingUpTVs { ProgressView().controlSize(.small) }
-            }
-            DisclosureGroup("Pair a new Apple TV (once per TV)") {
-                StepList(steps: [
-                    "On the TV: Settings › Remotes and Devices › Remote App and Devices, and leave it open.",
-                    "On this Mac: Xcode › Window › Devices and Simulators. Pick the TV and enter the code it shows.",
-                    "On the TV, turn on Developer Mode if asked: Settings › Privacy & Security › Developer Mode.",
-                    "Click Refresh above. The TV stays paired: from then on the profile is sent from here.",
-                ])
-            }
-        } header: {
-            Text("Apple TV: install without typing")
-        } footer: {
-            Text("Uses Xcode's pairing (xcrun devicectl) to send the same profile, signed, to the TV over the network. tvOS still asks for one confirmation: open Settings on the TV and select the Pigeon profile. Then turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked.")
-                .font(.caption).foregroundStyle(.secondary)
+            .id(page)
         }
+        .background(Theme.bg)
         .onAppear { model.refreshPairedTVs() }
     }
+}
 
-    @ViewBuilder
-    private func status(for tv: PairedAppleTV) -> some View {
-        switch model.tvInstallStatus[tv.id] {
-        case .installing:
-            ProgressView().controlSize(.small)
-        case .sent(let date):
-            Label("Sent \(date.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green).font(.caption)
-            Text("On the TV, open Settings and select the Pigeon profile to install it.")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: 260, alignment: .leading)
-        case .failed(let reason):
-            Label("Failed", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange).font(.caption)
-                .help(reason)
-            Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: 260, alignment: .leading)
-        case nil:
-            EmptyView()
+/// The parts of Setup, in the order you usually set them up.
+enum SetupPage: String, CaseIterable, Identifiable {
+    case proxy, mac, simulators, profile, appleTV, decryption, agents
+
+    var id: String { rawValue }
+
+    /// The name in the sidebar.
+    var name: String {
+        switch self {
+        case .proxy: "Proxy"
+        case .mac: "This Mac"
+        case .simulators: "Simulators"
+        case .profile: "iPhone & Apple TV"
+        case .appleTV: "Apple TV install"
+        case .decryption: "Decryption"
+        case .agents: "AI agents"
+        }
+    }
+
+    /// The title of the section's panel and page.
+    var title: String {
+        switch self {
+        case .profile: "iPhone & Apple TV profile"
+        case .appleTV: "Apple TV: install without typing"
+        case .agents: "AI agents (MCP)"
+        default: name
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .proxy: "The port devices connect to, and how they find this Mac."
+        case .mac: "Capture this Mac's own traffic and trust Pigeon's certificate."
+        case .simulators: "Simulators use the Mac's network; Pigeon installs its certificate in them."
+        case .profile: "One profile sets up an iPhone or Apple TV: the certificate, plus the Wi-Fi with this Mac as its proxy."
+        case .appleTV: "Send the profile to Apple TVs paired with Xcode, with no typing on the TV."
+        case .decryption: "Choose hosts Pigeon never decrypts, and see the ones it passed through."
+        case .agents: "Let Cursor, Claude, VS Code and other agents read calls and send requests."
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .proxy: "dot.radiowaves.left.and.right"
+        case .mac: "laptopcomputer"
+        case .simulators: "apps.iphone"
+        case .profile: "qrcode"
+        case .appleTV: "appletv"
+        case .decryption: "lock.open"
+        case .agents: "sparkles"
+        }
+    }
+
+    /// A few words on how the section stands, and their colour.
+    @MainActor
+    func state(_ model: AppModel) -> (text: String, color: Color) {
+        switch self {
+        case .proxy:
+            model.proxyError == nil ? ("Listening on \(model.macIPAddress ?? "this Mac")", Theme.ok) : ("Not running", Theme.bad)
+        case .mac:
+            model.isMacTrusted ? ((model.isCapturingMac ? "Capturing · " : "") + "Certificate trusted", Theme.ok)
+                               : ("Certificate not trusted yet", Theme.warn)
+        case .simulators:
+            (model.simulators.isEmpty ? "None running" : "\(model.simulators.count) running", Theme.text2)
+        case .profile:
+            model.profileIsStale ? ("Address changed", Theme.warn) : ("Scan or type the link", Theme.text2)
+        case .appleTV:
+            (model.isLookingUpTVs ? "Looking…"
+                : model.pairedTVs.isEmpty ? "None paired"
+                : "\(model.pairedTVs.filter(\.isReachable).count) of \(model.pairedTVs.count) awake", Theme.text2)
+        case .decryption:
+            model.pinnedHosts.isEmpty
+                ? ("Everything else decrypted", Theme.text2)
+                : ("\(model.pinnedHosts.count) host\(model.pinnedHosts.count == 1 ? "" : "s") passed through", Theme.warn)
+        case .agents:
+            model.mcpError != nil ? ("Not running", Theme.bad) : model.isMCPEnabled ? ("On", Theme.ok) : ("Off", Theme.text2)
         }
     }
 }
 
-private struct DevicesSection: View {
-    @Bindable var model: AppModel
+/// The list of Setup sections. Arrow keys move through it.
+private struct SetupSidebar: View {
+    @Environment(AppModel.self) private var model
+    @Binding var page: SetupPage
 
     var body: some View {
-        Section {
-            Toggle("Include the Wi-Fi network in the profile", isOn: $model.includeWiFi)
-            if model.includeWiFi {
-                TextField("Wi-Fi name", text: $model.wifiName, prompt: Text("Office Wi-Fi"))
-                SecureField("Wi-Fi password", text: $model.wifiPassword, prompt: Text("Required for the Wi-Fi part of the profile"))
-            }
-            Toggle("Use this Mac's name instead of its IP address", isOn: $model.useBonjourName)
-                .help("Keeps working when the IP address changes. Check it on your devices before relying on it.")
-
-            if model.profileIsStale, let old = model.lastProfileDownloadHost {
-                Label("Devices set up with \(old) need the profile again: the Mac's address is now \(model.proxyHost).",
-                      systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-            }
-
-            HStack(alignment: .top, spacing: 20) {
-                if let qr = QRCode.image(for: model.iPhoneSetupURL) {
-                    VStack(spacing: 4) {
-                        Image(nsImage: qr)
-                            .interpolation(.none)
-                            .resizable()
-                            .frame(width: 150, height: 150)
-                        Text("iPhone: scan, open in Safari").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .help(model.iPhoneSetupURL)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Apple TV: type this in Add Profile").font(.caption).foregroundStyle(.secondary)
-                    Text(model.profileURL)
-                        .font(.system(size: 22, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
-                    HStack {
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(model.profileURL, forType: .string)
-                        }
-                        Button("Save Profile…") { model.saveProfileToFile() }
-                            .help("Save the profile as a file to install with Apple Configurator, if the device can't reach this Mac")
-                    }
-                    if model.includeWiFi && (model.wifiName.isEmpty || model.wifiPassword.isEmpty) {
-                        Text("Add the Wi-Fi name and password, or the profile only installs the certificate and the proxy must be set by hand. Apple TV can't ask for a missing password.")
-                            .font(.caption).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Setup")
+                .font(.system(size: 16, weight: .semibold))
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+            Text("Pigeon changes nothing in your apps.")
+                .font(.system(size: 11.5)).foregroundStyle(Theme.text2)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(SetupPage.allCases) { item in
+                        row(item)
                     }
                 }
+                .padding(.horizontal, 8)
             }
-            .padding(.vertical, 6)
-
-            DisclosureGroup("Apple TV steps") {
-                StepList(steps: [
-                    "Remove any old Charles or proxy profile first: Settings › General › Privacy & Security › Profiles. One that sets up the same Wi-Fi blocks this one (\"Can't Add Profile\"), and its old proxy stops the download.",
-                    "Settings › General › Privacy & Security: highlight Share Apple TV Analytics and press Play/Pause.",
-                    "Choose Add Profile and type the address above.",
-                    "Install the profile.",
-                    "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate.",
-                    "If Add Profile fails with a timeout, the TV can't reach this Mac: use Save Profile… and install the file with Apple Configurator instead."
-                ])
-            }
-            DisclosureGroup("iPhone steps") {
-                StepList(steps: [
-                    "Remove any old Charles or proxy profile for the same Wi-Fi first: Settings › General › VPN & Device Management.",
-                    "Scan the QR code with the Camera. The page must open in Safari: other browsers only download the file.",
-                    "Tap Install profile, then Allow.",
-                    "Settings › General › VPN & Device Management: tap Pigeon and install it.",
-                    "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate."
-                ])
-            }
-        } header: {
-            Text("iPhone & Apple TV")
-        } footer: {
-            Text("The profile holds the certificate and the Wi-Fi network with this Mac as its proxy, like a profile made in Apple Configurator. It is served from this Mac on your local network, so nothing is uploaded anywhere.")
-                .font(.caption).foregroundStyle(.secondary)
         }
+        .frame(width: 230)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Theme.chrome)
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.upArrow) { move(-1) }
+        .onKeyPress(.downArrow) { move(1) }
+    }
+
+    private func row(_ item: SetupPage) -> some View {
+        let selected = item == page
+        let state = item.state(model)
+        return Button {
+            page = item
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: item.systemImage)
+                    .font(.system(size: 13))
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(selected ? Theme.text : Theme.text2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                    HStack(spacing: 5) {
+                        if state.color != Theme.text2 {
+                            Circle().fill(state.color).frame(width: 6, height: 6)
+                        }
+                        Text(state.text).font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(selected ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .help(item.summary)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(state.text)
+    }
+
+    private func move(_ step: Int) -> KeyPress.Result {
+        let all = SetupPage.allCases
+        guard let index = all.firstIndex(of: page) else { return .ignored }
+        page = all[max(0, min(all.count - 1, index + step))]
+        return .handled
+    }
+}
+
+/// The rows of a Setup section in one bordered card. The page heading above it names the section and its state.
+private struct SetupPanel<Content: View>: View {
+    let page: SetupPage
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content() }
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(page.title)
+    }
+}
+
+private struct SetupToggle: View {
+    let title: String
+    var note: String?
+    @Binding var isOn: Bool
+
+    var body: some View {
+        PanelRow(label: title, note: note) {
+            Toggle("", isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
+}
+
+/// A plain text field in a small bordered box.
+private struct SetupField: ViewModifier {
+    var width: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, design: .monospaced))
+            .padding(.horizontal, 8)
+            .frame(width: width, height: 24)
+            .background(Theme.bg, in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line2))
+    }
+}
+
+private extension View {
+    func setupField(width: CGFloat? = nil) -> some View { modifier(SetupField(width: width)) }
+}
+
+/// A disclosure of numbered steps inside a panel.
+private struct StepsRow: View {
+    let title: String
+    let steps: [String]
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.15)) { open.toggle() }
+            } label: {
+                HStack {
+                    Text(title).font(.system(size: 12))
+                    Spacer()
+                    Text(open ? "Hide steps" : "Show steps")
+                        .font(.system(size: 11.5))
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open { StepList(steps: steps).font(.system(size: 12)) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+// MARK: - Proxy
+
+private struct ProxySection: View {
+    @Bindable var model: AppModel
+    @State private var portText = ""
+
+    var body: some View {
+        SetupPanel(page: .proxy) {
+            PanelRow(label: "Port") {
+                TextField("", text: $portText).setupField(width: 70)
+                Button("Apply") {
+                    if let port = Int(portText), (1024...65535).contains(port) {
+                        model.port = port
+                        model.startProxy()
+                    } else {
+                        portText = String(model.port)
+                    }
+                }
+                .buttonStyle(HeaderButtonStyle(height: 24))
+            }
+            if let error = model.proxyError {
+                PanelNote(error, color: Theme.bad)
+            }
+            SetupToggle(title: "Use this Mac's name instead of its IP address",
+                        note: "Keeps working when the IP address changes. Check it on your devices before relying on it.",
+                        isOn: $model.useBonjourName)
+        }
+        .onAppear { portText = String(model.port) }
     }
 }
 
@@ -181,28 +318,21 @@ private struct MacSection: View {
     let model: AppModel
 
     var body: some View {
-        Section {
-            Toggle("Capture this Mac's traffic", isOn: Binding(
+        SetupPanel(page: .mac) {
+            SetupToggle(title: "Capture this Mac's traffic", isOn: Binding(
                 get: { model.isCapturingMac },
                 set: { model.setCaptureMac($0) }
             ))
-            HStack {
-                if model.isMacTrusted {
-                    Label("This Mac trusts the certificate", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
-                } else {
-                    Label("This Mac does not trust the certificate yet", systemImage: "seal").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Trust Certificate…") { model.trustCertificateOnMac() }
+            PanelRow(label: "Certificate") {
+                ValueBox(text: "Pigeon Root CA", color: Theme.text2)
+                if !model.isMacTrusted {
+                    Button("Trust Certificate…") { model.trustCertificateOnMac() }.buttonStyle(HeaderButtonStyle(height: 24))
                 }
             }
             if let error = model.macError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                PanelNote(error, color: Theme.bad)
             }
-        } header: {
-            Text("This Mac")
-        } footer: {
-            Text("Sets the Mac's HTTP and HTTPS proxy to Pigeon, and puts your previous settings back when you turn it off or quit. Simulators use the Mac's network, so this also captures them. Apps that copy the proxy when they start (some terminals, command-line tools and Electron apps) keep using it until you restart them.")
-                .font(.caption).foregroundStyle(.secondary)
+            PanelNote("Sets the Mac's HTTP and HTTPS proxy to Pigeon, and puts your previous settings back when you turn it off or quit. Simulators use the Mac's network, so this also captures them. Apps that copy the proxy when they start (some terminals, command-line tools and Electron apps) keep using it until you restart them.")
         }
     }
 }
@@ -213,69 +343,218 @@ private struct SimulatorsSection: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        Section {
-            Toggle("Install the certificate in booted simulators automatically", isOn: $model.autoSetupSimulators)
+        SetupPanel(page: .simulators) {
+            SetupToggle(title: "Install the certificate in booted simulators automatically", isOn: $model.autoSetupSimulators)
             if model.simulators.isEmpty {
-                Text("No simulators are running.").foregroundStyle(.secondary)
+                PanelRow(label: "No simulators are running.") { EmptyView() }
             }
             ForEach(model.simulators) { simulator in
-                HStack {
-                    Image(systemName: simulator.runtime.hasPrefix("tvOS") ? "appletv" : "iphone")
-                    Text(simulator.name)
-                    Text(simulator.runtime).foregroundStyle(.secondary)
-                    Spacer()
+                PanelRow(label: "\(simulator.name) · \(simulator.runtime)") {
                     if simulator.certificateInstalled {
-                        Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        ValueBox(text: "Ready", color: Theme.ok)
                     } else if let error = simulator.lastError {
-                        Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red).help(error)
+                        ValueBox(text: "Failed", color: Theme.bad).help(error)
                     } else {
                         ProgressView().controlSize(.small)
                     }
                 }
             }
             if !model.simulators.isEmpty {
-                Button("Install Again in All Simulators") { model.reinstallSimulatorCertificates() }
+                PanelRow(label: "All booted simulators") {
+                    Button("Install Again in All Simulators") { model.reinstallSimulatorCertificates() }
+                        .buttonStyle(HeaderButtonStyle(height: 24))
+                }
             }
-        } header: {
-            Text("Simulators")
-        } footer: {
             if !model.isCapturingMac {
-                Text("Turn on Capture this Mac's traffic so simulator calls go through the proxy.")
-                    .font(.caption).foregroundStyle(.orange)
+                PanelNote("Turn on Capture this Mac's traffic so simulator calls go through the proxy.", color: Theme.warn)
             }
         }
     }
 }
 
-// MARK: - Proxy
+// MARK: - iPhone & Apple TV profile
 
-private struct ProxySection: View {
-    let model: AppModel
-    @State private var portText = ""
+private struct DevicesSection: View {
+    @Bindable var model: AppModel
 
     var body: some View {
-        Section("Proxy") {
-            HStack {
-                Text("Port")
-                TextField("", text: $portText).frame(width: 80)
-                Button("Apply") {
-                    if let port = Int(portText), (1024...65535).contains(port) {
-                        model.port = port
-                        model.startProxy()
-                    } else {
-                        portText = String(model.port)
+        SetupPanel(page: .profile) {
+            if model.profileIsStale, let old = model.lastProfileDownloadHost {
+                PanelNote("Devices set up with \(old) need the profile again: the Mac's address is now \(model.proxyHost).", color: Theme.warn)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                if let qr = QRCode.image(for: model.iPhoneSetupURL) {
+                    VStack(spacing: 4) {
+                        Image(nsImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 130, height: 130)
+                            .padding(6)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
+                        Text("iPhone: scan, open in Safari").font(.system(size: 11)).foregroundStyle(Theme.text2)
+                    }
+                    .help(model.iPhoneSetupURL)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Apple TV: type this in Add Profile").font(.system(size: 11.5)).foregroundStyle(Theme.text2)
+                    Text(model.profileURL)
+                        .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                        .textSelection(.enabled)
+                    HStack {
+                        Button("Copy") { Clipboard.copy(model.profileURL) }.buttonStyle(.header)
+                        Button("Save Profile…") { model.saveProfileToFile() }
+                            .buttonStyle(.header)
+                            .help("Save the profile as a file to install with Apple Configurator, if the device can't reach this Mac")
                     }
                 }
-                Spacer()
-                if let error = model.proxyError {
-                    Text(error).foregroundStyle(.red).font(.caption)
-                } else {
-                    Label("Listening on \(model.macIPAddress ?? "this Mac"):\(String(model.port))", systemImage: "circle.fill")
-                        .foregroundStyle(.green)
+            }
+            .padding(12)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+            SetupToggle(title: "Include the Wi-Fi network in the profile", isOn: $model.includeWiFi)
+            if model.includeWiFi {
+                PanelRow(label: "Wi-Fi name") {
+                    TextField("", text: $model.wifiName, prompt: Text("Office Wi-Fi")).setupField(width: 220)
+                }
+                PanelRow(label: "Wi-Fi password") {
+                    SecureField("", text: $model.wifiPassword, prompt: Text("Required for the Wi-Fi part"))
+                        .setupField(width: 220)
+                }
+                if model.wifiName.isEmpty || model.wifiPassword.isEmpty {
+                    PanelNote("Add the Wi-Fi name and password, or the profile only installs the certificate and the proxy must be set by hand. Apple TV can't ask for a missing password.", color: Theme.warn)
                 }
             }
+            StepsRow(title: "Step-by-step for Apple TV", steps: [
+                "Remove any old Charles or proxy profile first: Settings › General › Privacy & Security › Profiles. One that sets up the same Wi-Fi blocks this one (\"Can't Add Profile\"), and its old proxy stops the download.",
+                "Settings › General › Privacy & Security: highlight Share Apple TV Analytics and press Play/Pause.",
+                "Choose Add Profile and type the address above.",
+                "Install the profile.",
+                "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate.",
+                "If Add Profile fails with a timeout, the TV can't reach this Mac: use Save Profile… and install the file with Apple Configurator instead."
+            ])
+            StepsRow(title: "Step-by-step for iPhone", steps: [
+                "Remove any old Charles or proxy profile for the same Wi-Fi first: Settings › General › VPN & Device Management.",
+                "Scan the QR code with the Camera. The page must open in Safari: other browsers only download the file.",
+                "Tap Install profile, then Allow.",
+                "Settings › General › VPN & Device Management: tap Pigeon and install it.",
+                "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate."
+            ])
+            PanelNote("The profile holds the certificate and the Wi-Fi network with this Mac as its proxy, like a profile made in Apple Configurator. It is served from this Mac on your local network, so nothing is uploaded anywhere.")
         }
-        .onAppear { portText = String(model.port) }
+    }
+}
+
+// MARK: - Apple TV install
+
+/// Installs the profile on Apple TVs paired with Xcode, with no typing on the TV.
+private struct AppleTVInstallSection: View {
+    @Bindable var model: AppModel
+    @State private var removing: PairedAppleTV?
+
+    var body: some View {
+        SetupPanel(page: .appleTV) {
+            if model.pairedTVs.isEmpty {
+                PanelRow(label: model.isLookingUpTVs ? "Looking for paired Apple TVs…" : "No Apple TV is paired with this Mac yet.") {
+                    EmptyView()
+                }
+            }
+            ForEach(model.pairedTVs) { tv in
+                PanelRow(label: [tv.name, tv.osVersion.map { "tvOS \($0)" }].compactMap { $0 }.joined(separator: " · ")) {
+                    status(for: tv)
+                    Button("Install Profile") { model.installProfile(on: tv) }
+                        .buttonStyle(HeaderButtonStyle(height: 24))
+                        .disabled(model.tvInstallStatus[tv.id]?.isBusy == true)
+                        .help(tv.isReachable ? "Install or replace the profile on \(tv.name)"
+                                             : "\(tv.name) looks asleep. Wake it with the remote first; trying anyway is fine.")
+                    Button("Remove") { removing = tv }
+                        .buttonStyle(HeaderButtonStyle(height: 24))
+                        .disabled(model.tvInstallStatus[tv.id]?.isBusy == true)
+                        .help("Remove the Pigeon profile from \(tv.name)")
+                }
+            }
+            PanelRow(label: "All awake TVs") {
+                Button("Install on All Awake TVs") { model.installProfileOnAwakeTVs() }
+                    .buttonStyle(HeaderButtonStyle(height: 24))
+                    .disabled(!model.pairedTVs.contains(where: \.isReachable))
+            }
+            PanelRow(label: "Look for paired Apple TVs again") {
+                if model.isLookingUpTVs { ProgressView().controlSize(.small) }
+                Button("Refresh") { model.refreshPairedTVs() }
+                    .buttonStyle(HeaderButtonStyle(height: 24))
+                    .disabled(model.isLookingUpTVs)
+            }
+            StepsRow(title: "Pair a new Apple TV (once per TV)", steps: [
+                "On the TV: Settings › Remotes and Devices › Remote App and Devices, and leave it open.",
+                "On this Mac: Xcode › Window › Devices and Simulators. Pick the TV and enter the code it shows.",
+                "On the TV, turn on Developer Mode if asked: Settings › Privacy & Security › Developer Mode.",
+                "Click Refresh above. The TV stays paired: from then on the profile is sent from here.",
+            ])
+            PanelNote("Uses Xcode's pairing (xcrun devicectl) to send the same profile, signed, to the TV over the network. tvOS still asks for one confirmation: open Settings on the TV and select the Pigeon profile. Then turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked. Remove takes the profile off the TV with no confirmation there.")
+        }
+        .confirmationDialog(removing.map { "Remove the Pigeon profile from \($0.name)?" } ?? "",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            presenting: removing) { tv in
+            Button("Remove Profile", role: .destructive) { model.removeProfile(from: tv) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The TV stops trusting Pigeon's certificate and leaves the Wi-Fi network the profile added, so its calls no longer go through this Mac. Install Profile puts it back.")
+        }
+    }
+
+    @ViewBuilder
+    private func status(for tv: PairedAppleTV) -> some View {
+        switch model.tvInstallStatus[tv.id] {
+        case .installing, .removing:
+            ProgressView().controlSize(.small)
+        case .removed(let date):
+            ValueBox(text: "Removed \(date.formatted(date: .omitted, time: .shortened))", color: Theme.ok)
+        case .notFound:
+            ValueBox(text: "No Pigeon profile found", color: Theme.text2)
+                .help("devicectl found no Pigeon profile on this TV. A profile that is only downloaded, or one added by typing its address, may not show to devicectl: remove it in Settings › General › Privacy & Security › Profiles.")
+        case .sent(let date):
+            ValueBox(text: "Sent \(date.formatted(date: .omitted, time: .shortened)): select it in Settings", color: Theme.warn)
+                .help("On the TV, open Settings and select the Pigeon profile to install it.")
+        case .failed(let reason):
+            ValueBox(text: "Failed: \(reason)", color: Theme.bad).frame(maxWidth: 240).help(reason)
+        case nil:
+            ValueBox(text: tv.isReachable ? "Awake" : "Asleep", color: Theme.text2)
+        }
+    }
+}
+
+// MARK: - Decryption
+
+private struct DecryptionSection: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        SetupPanel(page: .decryption) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Never decrypt these hosts").font(.system(size: 12))
+                Text("One per line; subdomains included").font(.system(size: 11)).foregroundStyle(Theme.text2)
+                TextEditor(text: $model.excludedHostsText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .frame(minHeight: 60)
+                    .background(Theme.bg, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+            if !model.pinnedHosts.isEmpty {
+                PanelRow(label: "Passed through: the app rejected the certificate") {
+                    Button("Try Decrypting Them Again") { model.clearPinnedHosts() }.buttonStyle(HeaderButtonStyle(height: 24))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(model.pinnedHosts, id: \.self) { host in ValueBox(text: host, color: Theme.text2) }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
+            PanelNote("Everything else is decrypted. Apple's own services (iCloud, Apple ID, push) pin their certificates, so they are always passed through. Other hosts that reject the certificate twice (usually certificate pinning) are passed through so the app keeps working.")
+        }
     }
 }
 
@@ -293,20 +572,15 @@ private struct AgentsSection: View {
     }
 
     var body: some View {
-        Section {
-            Toggle(isOn: Binding(get: { model.isMCPEnabled }, set: { model.setMCPEnabled($0) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Let AI agents use this app (MCP server)")
-                    Text("Agents can read captured calls, wait for new ones, send requests and add overrides. Only apps on this Mac can connect.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+        SetupPanel(page: .agents) {
+            SetupToggle(title: "Let AI agents use this app",
+                        note: "Agents can read captured calls, wait for new ones, send requests, add overrides and export calls. Only apps on this Mac can connect.",
+                        isOn: Binding(get: { model.isMCPEnabled }, set: { model.setMCPEnabled($0) }))
             if let error = model.mcpError {
-                Text(error).foregroundStyle(.red).font(.caption)
+                PanelNote(error, color: Theme.bad)
             }
-            HStack {
-                Text("Port")
-                TextField("", text: $portText).frame(width: 80)
+            PanelRow(label: "Port") {
+                TextField("", text: $portText).setupField(width: 70)
                 Button("Apply") {
                     if let port = Int(portText), (1024...65535).contains(port), port != model.port {
                         model.setMCPEnabled(model.isMCPEnabled, port: port)
@@ -314,34 +588,35 @@ private struct AgentsSection: View {
                         portText = String(model.mcpPort)
                     }
                 }
-                Spacer()
-                if model.isMCPEnabled {
-                    Label(model.mcpURL, systemImage: "circle.fill").foregroundStyle(.green).textSelection(.enabled)
-                }
+                .buttonStyle(HeaderButtonStyle(height: 24))
             }
             if model.isMCPEnabled {
-                Picker("Connect", selection: $client) {
-                    ForEach(Client.allCases) { Text($0.rawValue).tag($0) }
+                PanelRow(label: "Address") {
+                    ValueBox(text: model.mcpURL)
+                    Button("Copy") { Clipboard.copy(model.mcpURL) }.buttonStyle(HeaderButtonStyle(height: 24))
                 }
-                .pickerStyle(.segmented)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(where_(client)).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Connect").font(.system(size: 12))
+                        Spacer()
+                        Segmented(options: Client.allCases.map { ($0.rawValue, $0) }, selection: $client, fontSize: 11)
+                    }
+                    Text(where_(client)).font(.system(size: 11.5)).foregroundStyle(Theme.text2)
                     HStack(alignment: .top) {
                         Text(snippet(client))
-                            .font(.system(.callout, design: .monospaced))
+                            .font(.system(size: 11.5, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(8)
-                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-                        Button("Copy") { Clipboard.copy(snippet(client)) }
+                            .background(Theme.field, in: RoundedRectangle(cornerRadius: 6))
+                        Button("Copy snippet") { Clipboard.copy(snippet(client)) }.buttonStyle(HeaderButtonStyle(height: 24))
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
             }
-        } header: {
-            Text("AI Agents")
-        } footer: {
-            Text("Try asking your agent: \"Wait for the next call to /graphql from my app, then tell me what failed.\" ChatGPT connects only to servers on the internet, so it needs a tunnel to this Mac; agents on this Mac connect directly.")
-                .font(.caption).foregroundStyle(.secondary)
+            PanelNote("Try asking your agent: \"Wait for the next call to /graphql from my app, then tell me what failed.\" ChatGPT connects only to servers on the internet, so it needs a tunnel to this Mac; agents on this Mac connect directly.")
         }
         .onAppear { portText = String(model.mcpPort) }
     }
@@ -387,37 +662,6 @@ private struct AgentsSection: View {
             """
         case .other:
             return url
-        }
-    }
-}
-
-// MARK: - Decryption
-
-private struct DecryptionSection: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        Section {
-            VStack(alignment: .leading) {
-                Text("Never decrypt these hosts (one per line; subdomains included)")
-                TextEditor(text: $model.excludedHostsText)
-                    .font(.system(.callout, design: .monospaced))
-                    .frame(minHeight: 60)
-            }
-            if !model.pinnedHosts.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Passed through because the app rejected the certificate:")
-                    ForEach(model.pinnedHosts, id: \.self) { host in
-                        Text(host).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
-                    }
-                    Button("Try Decrypting Them Again") { model.clearPinnedHosts() }
-                }
-            }
-        } header: {
-            Text("Decryption")
-        } footer: {
-            Text("Everything else is decrypted. Apple's own services (iCloud, Apple ID, push) pin their certificates, so they are always passed through. Other hosts that reject the certificate twice (usually certificate pinning) are passed through so the app keeps working.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

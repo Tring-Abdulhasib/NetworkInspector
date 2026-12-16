@@ -132,6 +132,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
                 let context = loopBoundContext.value
                 record.overrideName = rule.name
                 record.duration = Date().timeIntervalSince(startedAt)
+                record.waitDuration = record.duration
                 switch rule.action {
                 case .fail:
                     record.state = .failed("Connection dropped by override")
@@ -219,6 +220,7 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         let boundary = Self.multipartMixedReplaceBoundary(in: headers)
         exchange.record.statusCode = status
         exchange.record.responseHeaders = headers
+        exchange.record.waitDuration = Date().timeIntervalSince(exchange.startedAt)
         server.emit(.updated(exchange.record))
         guard context.channel.isActive else { return }
 

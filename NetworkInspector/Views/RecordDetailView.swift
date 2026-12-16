@@ -2,170 +2,460 @@ import AppKit
 import InspectorCore
 import SwiftUI
 
+/// One call as a document, as in mockup D: a bar to jump between its parts, the status and a title, a
+/// sentence and four facts, then the response, request, query, headers and timing, then the actions.
 struct RecordDetailView: View {
+    @Environment(AppModel.self) private var model
     let record: HTTPRecord
-    @State private var tab: Tab = .response
 
-    enum Tab: String, CaseIterable {
-        case request = "Request"
+    enum Part: String, CaseIterable, Identifiable {
         case response = "Response"
+        case request = "Request"
+        case query = "Query parameters"
+        case headers = "Headers"
+        case timing = "Timing"
+        var id: String { rawValue }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            RecordHeaderView(record: record)
-            Divider()
-            Picker("", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 260)
-            .padding(8)
-            Divider()
-            switch tab {
-            case .request:
-                let query = FormEncoding.queryParameters(of: record.url)
-                detailSplit(
-                    hasMetadata: !query.isEmpty || !record.requestHeaders.isEmpty,
-                    emptyLabel: "No query parameters or headers",
-                    metadata: {
-                        if !query.isEmpty {
-                            QueryParametersView(rows: query)
-                        }
-                        HeadersView(headers: record.requestHeaders)
-                    },
-                    data: record.requestBody,
-                    contentType: record.requestContentType,
-                    totalSize: record.requestBody.count
-                )
-            case .response:
-                if record.state == .completed {
-                    detailSplit(
-                        hasMetadata: !record.responseHeaders.isEmpty,
-                        emptyLabel: "No headers",
-                        metadata: {
-                            HeadersView(headers: record.responseHeaders)
-                        },
-                        data: record.responseBody,
-                        contentType: record.responseContentType,
-                        totalSize: record.responseSize
-                    )
-                } else {
-                    Text(stateMessage)
-                        .foregroundStyle(.secondary)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        let query = FormEncoding.queryParameters(of: record.url)
+        let parts = parts(query: query)
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                JumpBar(record: record, parts: parts) { part in
+                    withAnimation(.snappy) { proxy.scrollTo(part, anchor: .top) }
                 }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        CallTitle(record: record)
+                        CallActions(record: record)
+                        if model.detailLayout == .sideBySide {
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top),
+                                                GridItem(.flexible(), alignment: .top)],
+                                      alignment: .leading, spacing: 12) {
+                                ForEach(parts) { part in section(part, query: query) }
+                            }
+                        } else {
+                            ForEach(parts) { part in section(part, query: query) }
+                        }
+                        CallFacts(record: record)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Theme.bg)
+            }
+        }
+    }
+
+    private func parts(query: [KeyValue]) -> [Part] {
+        if case .tunneled = record.state { return [.response, .headers, .timing] }
+        return Part.allCases.filter { $0 != .query || !query.isEmpty }
+    }
+
+    @ViewBuilder
+    private func section(_ part: Part, query: [KeyValue]) -> some View {
+        Group {
+            switch part {
+            case .response: responseSection
+            case .request: requestSection
+            case .query:
+                Panel(title: "Query parameters", meta: "\(query.count) field\(query.count == 1 ? "" : "s")") {
+                    KeyValueTable(rows: query, maxNameWidth: 200).padding(8)
+                }
+            case .headers: HeadersSection(record: record)
+            case .timing:
+                Panel(title: "Timing", meta: record.duration.map { Format.milliseconds($0) }) {
+                    TimingBars(record: record)
+                }
+            }
+        }
+        .id(part)
+    }
+
+    @ViewBuilder
+    private var responseSection: some View {
+        switch record.state {
+        case .completed:
+            BodyView(data: record.responseBody, contentType: record.responseContentType, totalSize: record.responseSize,
+                     title: "Response", meta: Self.meta(type: record.responseContentType, size: record.responseSize,
+                                                        extra: record.overrideName == nil ? nil : "mocked"))
+                .equatable()
+                .frame(height: Self.bodyHeight(record.responseBody) + 34)
+                .panelFrame()
+        case .tunneled(let reason):
+            Panel(title: "Tunnel", meta: "Not decrypted") {
+                VStack(alignment: .leading, spacing: 4) {
+                    TreeLine(key: "host", value: "\"\(record.host):\(record.url.port ?? 443)\"")
+                    TreeLine(key: "reason", value: "\"\(reason)\"")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        default:
+            Panel(title: "Response", meta: record.state == .pending ? "Waiting" : "None") {
+                PanelNote(stateMessage, color: record.state == .pending ? Theme.text2 : Theme.bad)
             }
         }
     }
 
     @ViewBuilder
-    private func detailSplit<Metadata: View>(
-        hasMetadata: Bool,
-        emptyLabel: String,
-        @ViewBuilder metadata: () -> Metadata,
-        data: Data,
-        contentType: String?,
-        totalSize: Int
-    ) -> some View {
-        HSplitView {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if hasMetadata {
-                        metadata()
-                    } else {
-                        Text(emptyLabel).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private var requestSection: some View {
+        if record.requestBody.isEmpty {
+            Panel(title: "Request", meta: "No body") {
+                TreeLine(key: "body", value: "none").padding(.horizontal, 12).padding(.vertical, 8)
             }
-            .frame(minWidth: 220, idealWidth: 340, maxHeight: .infinity)
-
-            BodyView(data: data, contentType: contentType, totalSize: totalSize)
+        } else {
+            BodyView(data: record.requestBody, contentType: record.requestContentType, totalSize: record.requestBody.count,
+                     title: "Request", meta: record.graphQLOperation != nil ? "GraphQL · \(Format.bytes(record.requestBody.count))"
+                        : Self.meta(type: record.requestContentType, size: record.requestBody.count, extra: nil))
                 .equatable()
-                .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(height: Self.bodyHeight(record.requestBody) + 34)
+                .panelFrame()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// "JSON · 6.2 KB · mocked"
+    static func meta(type: String?, size: Int, extra: String?) -> String {
+        [CallTitle.shortType(type), size > 0 ? Format.bytes(size) : "empty", extra].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Tall enough for most bodies without one huge body pushing the rest far down; the body scrolls inside.
+    static func bodyHeight(_ data: Data) -> CGFloat {
+        min(460, max(150, CGFloat(data.count / 40) * 16 + 70))
     }
 
     private var stateMessage: String {
         switch record.state {
         case .pending: return "Waiting for the server…"
-        case .failed(let reason): return reason
+        case .failed(let reason): return "No response: \(reason)"
         case .tunneled(let reason): return reason
         case .completed: return ""
         }
     }
 }
 
-private struct RecordHeaderView: View {
+extension View {
+    /// The border of a part of the details, for views that draw their own title bar.
+    func panelFrame() -> some View {
+        background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+    }
+}
+
+/// The sticky bar at the top of the details: a chip for each part, and the stacked / side-by-side switch.
+private struct JumpBar: View {
+    @Environment(AppModel.self) private var model
+    let record: HTTPRecord
+    let parts: [RecordDetailView.Part]
+    let jump: (RecordDetailView.Part) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(parts) { part in
+                Button(part == .response && record.state.isTunneled ? "Tunnel" : part.rawValue) { jump(part) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text2)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(Theme.field, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            Spacer(minLength: 8)
+            Button(model.detailLayout == .sideBySide ? "Stacked" : "Side by side") {
+                model.detailLayout = model.detailLayout == .sideBySide ? .stacked : .sideBySide
+            }
+            .buttonStyle(HeaderButtonStyle(height: 24))
+            .foregroundStyle(Theme.text2)
+            .help("Show the parts in one column, or two side by side")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Theme.bg)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+private extension HTTPRecord.State {
+    var isTunneled: Bool { if case .tunneled = self { true } else { false } }
+}
+
+struct StatusPill: View {
+    let record: HTTPRecord
+
+    var body: some View {
+        let tone = Theme.tone(for: record)
+        Text(label)
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .foregroundStyle(tone.fg)
+            .background(tone.bg, in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    private var label: String {
+        switch record.state {
+        case .pending: "Waiting"
+        case .failed: "Failed"
+        case .tunneled: "Tunnel"
+        case .completed: record.statusCode.map { "\($0) \(HTTPStatus.reason($0))" } ?? "Done"
+        }
+    }
+}
+
+/// The status, a title, and what happened in one sentence.
+private struct CallTitle: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                StatusBadge(record: record)
-                Text(record.method).font(.system(.headline, design: .monospaced))
-                Text(record.url.absoluteString)
-                    .font(.system(.body, design: .monospaced))
-                    .lineLimit(2)
+                StatusPill(record: record)
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .textSelection(.enabled)
-                Spacer()
+                    .help(record.url.absoluteString)
             }
-            HStack(spacing: 14) {
-                if let operation = record.graphQLOperation {
-                    Label(operation, systemImage: "point.3.connected.trianglepath.dotted")
-                }
-                if let rule = record.overrideName {
-                    Label("Override: \(rule)", systemImage: "square.and.pencil").foregroundStyle(.orange)
-                }
-                Label(model.deviceLabel(for: DeviceName.group(for: record)), systemImage: "iphone")
-                if let app = model.appLabel(for: record) {
-                    Label(app, systemImage: "app").help(model.appExplanation(for: record) ?? "")
-                }
-                if let duration = record.duration { Label("\(Int(duration * 1000)) ms", systemImage: "clock") }
-                Spacer()
-                PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
-                    .help("Keep calls to this endpoint at the top of the traffic list")
-                Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
-                Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
-                Button("Open in Composer") { model.openInComposer(record) }
-                    .help("Edit and resend this call in the Composer")
-                Button("Override Response") { model.createOverride(from: record) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(record.state != .completed)
-                    .help("Create an override pre-filled with this response, ready to edit")
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .controlSize(.small)
+            Text(sentence)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.text2)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .help(model.appExplanation(for: record) ?? "")
         }
-        .padding(12)
+    }
+
+    private var title: String {
+        if let operation = record.graphQLOperation { return operation }
+        if case .tunneled = record.state { return "\(record.host), not decrypted" }
+        return "\(record.method) \(record.url.path.isEmpty ? "/" : record.url.path)"
+    }
+
+    private var sentence: String {
+        let device = model.deviceLabel(for: DeviceName.group(for: record))
+        let app = model.appLabel(for: record)
+        var target = record.host + (record.url.path.isEmpty ? "/" : record.url.path)
+        if let query = record.url.query, !query.isEmpty { target += "?" + query }
+        if let operation = record.graphQLOperation { target += " (GraphQL \(operation))" }
+        let who = [app.map { " from \($0)" }, " on \(device)"].compactMap { $0 }.joined()
+        let asked = "\(record.method) \(target)\(who) at \(Format.clock.string(from: record.startedAt))."
+        switch record.state {
+        case .pending:
+            return asked + " Waiting for the answer…"
+        case .failed(let reason):
+            return asked + " It failed after \(Format.milliseconds(record.duration)): \(reason)."
+        case .tunneled(let reason):
+            return "Passed through without decryption: \(reason). Only the host and timing are known. Setup › Decryption can try again."
+        case .completed:
+            let status = record.statusCode.map { "\($0) \(HTTPStatus.reason($0))" } ?? "a response"
+            let source = record.overrideName.map { " The override “\($0)” answered it, not the server." } ?? ""
+            let type = Self.shortType(record.responseContentType)
+            let body = record.responseSize > 0 ? " with \(Format.bytes(record.responseSize))\(type.map { " of \($0)" } ?? "")" : " with no body"
+            return asked + " It got \(status) in \(Format.milliseconds(record.duration))\(body).\(source)"
+        }
+    }
+
+    static func shortType(_ contentType: String?) -> String? {
+        guard let type = contentType?.split(separator: ";").first.map(String.init)?.lowercased() else { return nil }
+        if type.contains("json") { return "JSON" }
+        if type.contains("html") { return "HTML" }
+        if type.contains("xml") { return "XML" }
+        if type.contains("protobuf") || type.contains("proto") { return "Protobuf" }
+        if type.hasPrefix("image/") { return "Image" }
+        if type.hasPrefix("text/") { return "Text" }
+        if type.contains("form") { return "Form" }
+        return type
     }
 }
 
-private struct HeadersView: View {
+/// Duration, size, override and how this endpoint did today, in four small boxes.
+private struct CallFacts: View {
+    @Environment(AppModel.self) private var model
+    let record: HTTPRecord
+
+    var body: some View {
+        let stats = model.endpointStats(for: record)
+        let failedNote = stats.failures > 0 ? "\(stats.failures) failed" : "all OK"
+        HStack(spacing: 8) {
+            Fact(title: "Duration", value: record.duration.map { Format.milliseconds($0) } ?? "—", note: timingNote)
+            Fact(title: "Size", value: record.state == .completed ? Format.bytes(record.responseSize) : "—",
+                 note: record.requestBody.isEmpty ? "No request body" : "Request body \(Format.bytes(record.requestBody.count))")
+            Fact(title: "Override",
+                 value: record.overrideName == nil ? "None" : "Mocked \(record.statusCode.map(String.init) ?? "")",
+                 note: record.overrideName.map { "Answered by the override “\($0)”" } ?? "Answered by the real server",
+                 color: record.overrideName == nil ? Theme.text2 : Theme.warn)
+            Fact(title: "Same endpoint today", value: "\(stats.count)× · \(failedNote)",
+                 note: stats.p50.map { "p50 \(Format.milliseconds($0))" } ?? "",
+                 color: stats.failures > 0 ? Theme.bad : Theme.ok)
+        }
+    }
+
+    private var timingNote: String {
+        guard let duration = record.duration else { return "Not finished" }
+        guard let wait = record.waitDuration else { return "Total time" }
+        return "Waited \(Format.milliseconds(wait)), received \(Format.milliseconds(max(0, duration - wait)))"
+    }
+}
+
+private struct Fact: View {
+    let title: String
+    let value: String
+    let note: String
+    var color: Color = Theme.text
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+            Text(value).font(.system(size: 12, design: .monospaced)).foregroundStyle(color).lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line))
+        .help(note.isEmpty ? "\(title): \(value)" : "\(title): \(value). \(note)")
+    }
+}
+
+/// The actions under a call: Open in Composer, Override response, Copy cURL, Pin endpoint, More.
+private struct CallActions: View {
+    @Environment(AppModel.self) private var model
+    let record: HTTPRecord
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Open in Composer") { model.openInComposer(record) }
+                .buttonStyle(.actionProminent)
+                .help("Edit and resend this call")
+            Button("Override response") { model.createOverride(from: record) }
+                .buttonStyle(.action)
+                .disabled(record.state != .completed)
+                .help("Make an override filled in with this response, ready to edit")
+            Button(copied ? "Copied" : "Copy cURL") {
+                Clipboard.copy(record.curlCommand)
+                copied = true
+                Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            }
+            .buttonStyle(.action)
+            let pinned = model.isPinned(.endpoint, record.endpointKey)
+            Button(pinned ? "Unpin endpoint" : "Pin endpoint") { model.togglePin(.endpoint, record.endpointKey) }
+                .buttonStyle(.action)
+                .help("Keep calls to this endpoint at the top of the list")
+            Menu {
+                RecordActions(record: record)
+                Divider()
+                Text("Right-click any row for the same menu")
+            } label: {
+                Text("More ▾")
+                    .font(.system(size: 12.5))
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .foregroundStyle(Theme.text)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+    }
+}
+
+/// `key: value` in the tree's colours, for the small fixed lists in the details.
+private struct TreeLine: View {
+    let key: String
+    let value: String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(key).foregroundStyle(Theme.text)
+            Text(": ").foregroundStyle(Theme.text3)
+            Text(value).foregroundStyle(value.hasPrefix("\"") ? Theme.string : Theme.literal).textSelection(.enabled)
+        }
+        .font(.system(size: 12, design: .monospaced))
+        .lineLimit(1)
+        .truncationMode(.middle)
+    }
+}
+
+/// Sent and received headers, each with a Copy button.
+private struct HeadersSection: View {
+    let record: HTTPRecord
+
+    var body: some View {
+        let received = record.state == .completed || !record.responseHeaders.isEmpty
+        Panel(title: "Headers",
+              meta: "\(record.requestHeaders.count) sent" + (received ? " · \(record.responseHeaders.count) received" : "")) {
+            Menu {
+                Button("Copy Sent Headers") { Clipboard.copy(Self.text(record.requestHeaders)) }
+                    .disabled(record.requestHeaders.isEmpty)
+                Button("Copy Received Headers") { Clipboard.copy(Self.text(record.responseHeaders)) }
+                    .disabled(record.responseHeaders.isEmpty)
+            } label: {
+                CopyLabel()
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        } content: {
+            VStack(alignment: .leading, spacing: 12) {
+                HeadersBlock(title: "Sent", headers: record.requestHeaders)
+                if received { HeadersBlock(title: "Received", headers: record.responseHeaders) }
+            }
+            .padding(12)
+        }
+    }
+
+    static func text(_ headers: [HeaderField]) -> String {
+        headers.map { "\($0.name): \($0.value)" }.joined(separator: "\n")
+    }
+}
+
+/// The small outlined "Copy ▾" of a panel's title bar.
+struct CopyLabel: View {
+    var body: some View {
+        Text("Copy ▾")
+            .font(.system(size: 11))
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .foregroundStyle(Theme.text2)
+            .background(Theme.bg, in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line2))
+    }
+}
+
+private struct HeadersBlock: View {
+    let title: String
     let headers: [HeaderField]
 
     var body: some View {
-        if !headers.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Headers").font(.headline)
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(title) · \(headers.count)").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text2)
+            if headers.isEmpty {
+                Text("None").font(.system(size: 12)).foregroundStyle(Theme.text3)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                        GridRow {
-                            Text(header.name)
-                                .foregroundStyle(.secondary)
-                                .layoutPriority(1)
-                            Text(header.value)
-                                .textSelection(.enabled)
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text(header.name.lowercased()).foregroundStyle(Theme.text)
+                            Text(": ").foregroundStyle(Theme.text3)
+                            Text("\"\(header.value)\"").foregroundStyle(Theme.string).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .font(.system(.callout, design: .monospaced))
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.vertical, 2)
+                        .contextMenu {
+                            Button("Copy Value") { Clipboard.copy(header.value) }
+                            Button("Copy Name") { Clipboard.copy(header.name) }
+                            Button("Copy \"\(header.name): …\"") { Clipboard.copy("\(header.name): \(header.value)") }
+                        }
                     }
                 }
             }
@@ -173,25 +463,46 @@ private struct HeadersView: View {
     }
 }
 
-private struct QueryParametersView: View {
-    let rows: [KeyValue]
+/// How the call's time was spent: waiting for the server, then receiving the body.
+private struct TimingBars: View {
+    let record: HTTPRecord
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Query Parameters").font(.headline)
-                Text("\(rows.count)").foregroundStyle(.secondary).font(.caption)
-                Spacer()
-                CopyMenu(
-                    hasShownText: true,
-                    hasRawText: false,
-                    hasRows: !rows.isEmpty,
-                    makeShownText: { rows.map { "\($0.name) = \($0.value)" }.joined(separator: "\n") },
-                    makeRawText: { nil },
-                    makeRows: { rows }
-                )
+        let total = record.duration ?? 0
+        let wait = min(record.waitDuration ?? total, total)
+        VStack(alignment: .leading, spacing: 7) {
+            if total <= 0 {
+                Text(record.state == .pending ? "Still waiting." : "No timing for this call.").font(.system(size: 12)).foregroundStyle(Theme.text3)
+            } else {
+                if record.overrideName != nil {
+                    bar("Override", start: 0, length: total, total: total, color: Theme.warn)
+                } else {
+                    bar("Waiting", start: 0, length: wait, total: total, color: Theme.spark)
+                    bar("Download", start: wait, length: total - wait, total: total, color: Theme.spark)
+                }
+                Text("Measured from when the request reached Pigeon. Waiting includes connecting to the server and TLS.")
+                    .font(.system(size: 11)).foregroundStyle(Theme.text3)
             }
-            KeyValueTable(rows: rows, maxNameWidth: 160)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func bar(_ label: String, start: TimeInterval, length: TimeInterval, total: TimeInterval, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.system(size: 12)).foregroundStyle(Theme.text2).frame(width: 70, alignment: .leading)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.field)
+                    Capsule()
+                        .fill(color)
+                        .frame(width: max(3, geometry.size.width * length / total))
+                        .offset(x: geometry.size.width * start / total)
+                }
+            }
+            .frame(height: 7)
+            Text(Format.milliseconds(length)).font(.system(size: 11, design: .monospaced))
+                .frame(width: 54, alignment: .trailing)
         }
     }
 }
@@ -202,6 +513,7 @@ private enum PreparedBodyDisplay: Equatable, Sendable {
     case fastCode(box: AttributedCodeBox, isCut: Bool)
     case smallCode(source: String, contentType: String?, isCut: Bool)
     case table([KeyValue])
+    case tree([JSONNode])
     case plainText(String, isCut: Bool)
 }
 
@@ -209,6 +521,10 @@ struct BodyView: View, Equatable {
     let data: Data
     let contentType: String?
     let totalSize: Int
+    /// With a title, the view draws a panel's title bar: title, meta, field filter, formats and Copy.
+    var title: String?
+    var meta: String?
+    @State private var fieldFilter = ""
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("preferredBodyFormat") private var preferredFormat = ""
     @State private var chosenFormat: BodyFormat?
@@ -239,7 +555,9 @@ struct BodyView: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.data == rhs.data &&
         lhs.contentType == rhs.contentType &&
-        lhs.totalSize == rhs.totalSize
+        lhs.totalSize == rhs.totalSize &&
+        lhs.title == rhs.title &&
+        lhs.meta == rhs.meta
     }
 
     private var currentInputKey: BodyInputKey {
@@ -274,6 +592,8 @@ struct BodyView: View, Equatable {
             return .image(content.data)
         case .table:
             return .table(content.tableRows)
+        case .tree:
+            return .tree(content.jsonTree)
         case .decoded, .hex:
             let full = content.text(for: format!) ?? ""
             let isCut = full.count > textDisplayLimit
@@ -311,24 +631,30 @@ struct BodyView: View, Equatable {
             nil
         }
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Text("Body").font(.headline)
-                Text(ByteCountFormatter.string(fromByteCount: Int64(totalSize), countStyle: .file))
-                    .foregroundStyle(.secondary).font(.caption)
-                if let activeContent, activeContent.availableFormats.count > 1 {
-                    Picker("Format", selection: Binding(
-                        get: { activeFormat ?? .raw },
-                        set: { chosenFormat = $0; preferredFormat = $0.rawValue }
-                    )) {
-                        ForEach(activeContent.availableFormats, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .controlSize(.small)
+        VStack(alignment: .leading, spacing: title == nil ? 8 : 6) {
+            HStack(spacing: 6) {
+                if let title {
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                    if let meta { Text(meta).font(.system(size: 11.5)).foregroundStyle(Theme.text2).lineLimit(1) }
                 }
-                Spacer()
+                Spacer(minLength: 6)
+                if activeFormat == .tree || activeFormat == .table {
+                    TextField("Filter fields", text: $fieldFilter)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 6)
+                        .frame(width: 110, height: 22)
+                        .background(Theme.bg, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line2))
+                }
+                if let activeContent, activeContent.availableFormats.count > 1 {
+                    Segmented(options: activeContent.availableFormats.map { ($0.rawValue, $0) },
+                              selection: Binding(
+                                get: { activeFormat ?? .raw },
+                                set: { chosenFormat = $0; preferredFormat = $0.rawValue }
+                              ),
+                              height: 19, fontSize: 10.5)
+                }
                 if let activeContent, !activeContent.data.isEmpty {
                     CopyMenu(
                         hasShownText: activeFormat != nil && activeFormat != .image,
@@ -340,7 +666,12 @@ struct BodyView: View, Equatable {
                     )
                 }
             }
-            .padding([.top, .horizontal], 12)
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
+            .frame(minHeight: title == nil ? nil : 34)
+            .background(title == nil ? Color.clear : Theme.card2)
+            .overlay(alignment: .bottom) { if title != nil { Rectangle().fill(Theme.line).frame(height: 1) } }
+            .padding(.top, title == nil ? 12 : 0)
 
             if data.isEmpty {
                 Text("No body")
@@ -430,6 +761,10 @@ struct BodyView: View, Equatable {
             }
             .padding([.horizontal, .bottom], 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .tree(let nodes):
+            JSONTreeView(nodes: nodes, filter: fieldFilter)
+                .padding([.horizontal, .bottom], 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .image, .table, .plainText:
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -441,7 +776,7 @@ struct BodyView: View, Equatable {
                             Text("Couldn't show this image").foregroundStyle(.secondary)
                         }
                     case .table(let rows):
-                        KeyValueTable(rows: rows)
+                        KeyValueTable(rows: rows, externalFilter: fieldFilter)
                     case .plainText(let text, let isCut):
                         if isCut {
                             Text("Showing first \(Self.textDisplayLimit.formatted()) characters — use Copy for the full body.")
@@ -468,7 +803,11 @@ struct BodyView: View, Equatable {
 struct KeyValueTable: View {
     let rows: [KeyValue]
     var maxNameWidth: CGFloat = 300
-    @State private var filter = ""
+    /// A filter typed somewhere else, such as a panel's "Filter fields"; replaces this table's own.
+    var externalFilter: String?
+    @State private var ownFilter = ""
+
+    private var filter: String { externalFilter ?? ownFilter }
 
     private static let displayRowLimit = 3_000
 
@@ -502,8 +841,8 @@ struct KeyValueTable: View {
     var body: some View {
         let result = filtered
         VStack(alignment: .leading, spacing: 4) {
-            if rows.count > 8 {
-                TextField("Filter \(rows.count.formatted()) fields", text: $filter)
+            if rows.count > 8, externalFilter == nil {
+                TextField("Filter \(rows.count.formatted()) fields", text: $ownFilter)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 280)
                     .controlSize(.small)
@@ -553,7 +892,7 @@ private struct CopyMenu: View {
     let makeRows: () -> [KeyValue]
 
     var body: some View {
-        Menu("Copy") {
+        Menu {
             if hasShownText {
                 Button("Copy as Shown") {
                     if let text = makeShownText() { Clipboard.copy(text) }
@@ -572,10 +911,13 @@ private struct CopyMenu: View {
                     Clipboard.copy(makeRows().map { "\($0.name)\t\($0.value)" }.joined(separator: "\n"))
                 }
             }
+        } label: {
+            CopyLabel()
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
-        .controlSize(.small)
+        .help("Copy as shown, raw, as JSON or as a table")
     }
 }
 
@@ -583,5 +925,89 @@ enum Clipboard {
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// JSON as a folding outline: keys in the text colour, strings green, numbers blue, true/false/null purple.
+struct JSONTreeView: View {
+    let nodes: [JSONNode]
+    /// Shows only fields whose key, value or path contains this, with the containers above them.
+    var filter = ""
+    /// Containers the user closed (top two levels start open) or opened (deeper ones start closed).
+    @State private var toggled: Set<Int> = []
+
+    private func isOpen(_ node: JSONNode) -> Bool { (node.depth < 2) != toggled.contains(node.id) }
+
+    private var visible: [JSONNode] {
+        let query = filter.trimmingCharacters(in: .whitespaces)
+        if !query.isEmpty {
+            func matches(_ node: JSONNode) -> Bool {
+                node.key.localizedCaseInsensitiveContains(query) || node.path.localizedCaseInsensitiveContains(query)
+                    || (node.children == nil && node.value.localizedCaseInsensitiveContains(query))
+            }
+            func filtered(_ node: JSONNode) -> [JSONNode] {
+                let below = node.children?.flatMap(filtered) ?? []
+                if !below.isEmpty { return [node] + below }
+                return matches(node) ? [node] : []
+            }
+            return nodes.flatMap(filtered)
+        }
+        var rows: [JSONNode] = []
+        func add(_ nodes: [JSONNode]) {
+            for node in nodes {
+                rows.append(node)
+                if let children = node.children, isOpen(node) { add(children) }
+            }
+        }
+        add(nodes)
+        return rows
+    }
+
+    var body: some View {
+        ScrollView([.vertical, .horizontal]) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(visible) { node in
+                    HStack(spacing: 4) {
+                        Color.clear.frame(width: CGFloat(node.depth) * 14, height: 1)
+                        if node.children != nil {
+                            Image(systemName: isOpen(node) ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Theme.text3)
+                                .frame(width: 10)
+                        } else {
+                            Color.clear.frame(width: 10, height: 1)
+                        }
+                        Text(node.key).fontWeight(.medium)
+                        Text(":").foregroundStyle(Theme.text3)
+                        Text(node.value).foregroundStyle(color(node.kind)).lineLimit(1)
+                            .textSelection(.enabled)
+                    }
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard node.children != nil else { return }
+                        if toggled.contains(node.id) { toggled.remove(node.id) } else { toggled.insert(node.id) }
+                    }
+                    .contextMenu {
+                        Button("Copy Value") { Clipboard.copy(node.kind == .string ? String(node.value.dropFirst().dropLast()) : node.value) }
+                            .disabled(node.children != nil)
+                        Button("Copy Path") { Clipboard.copy(node.path) }
+                        Button("Copy Key") { Clipboard.copy(node.key) }
+                    }
+                }
+            }
+            .padding(.top, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func color(_ kind: JSONNode.Kind) -> Color {
+        switch kind {
+        case .string: Theme.string
+        case .number: Theme.number
+        case .literal: Theme.literal
+        case .object, .array: Theme.text3
+        }
     }
 }

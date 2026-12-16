@@ -12,8 +12,15 @@ struct NetworkInspectorApp: App {
                 .environment(model)
                 .frame(minWidth: 1080, minHeight: 640)
         }
+        .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandGroup(after: .newItem) {
+            CommandGroup(replacing: .newItem) {
+                Button("Open…") { model.chooseLogFile() }
+                    .keyboardShortcut("o", modifiers: .command)
+                Button("Export…") { model.openExport(.shown) }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(model.records.isEmpty)
+                Divider()
                 Button("Clear Traffic") { model.clearTraffic() }
                     .keyboardShortcut("k", modifiers: .command)
                 Button(model.isRecording ? "Pause Recording" : "Resume Recording") { model.isRecording.toggle() }

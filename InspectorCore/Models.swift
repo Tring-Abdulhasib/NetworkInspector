@@ -43,6 +43,9 @@ public struct HTTPRecord: Identifiable, Sendable {
     /// The full body size; `responseBody` is capped to keep memory bounded.
     public var responseSize: Int = 0
     public var duration: TimeInterval?
+    /// From the request arriving until the response head came back: the server's thinking time. The rest of
+    /// `duration` is spent receiving the body.
+    public var waitDuration: TimeInterval?
     /// Name of the override rule that produced the response, if any.
     public var overrideName: String?
 

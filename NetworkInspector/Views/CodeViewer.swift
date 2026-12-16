@@ -42,12 +42,12 @@ struct HighlightedCodeView: View, Equatable {
             flags: [.selectable]
         )
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line))
     }
 }
 
-/// Dynamic Xcode Light/Dark colors matching `xcode.min.css` and `xcode-dark.min.css` so appearance
-/// changes do not require re-tokenizing large documents.
+/// Pigeon's colours for JSON, the same as the Tree view: keys in the text colour, strings green, numbers
+/// blue, true/false/null purple, on white or ash. Dynamic, so appearance changes need no re-tokenizing.
 enum JSONCodeTheme {
     private static func dynamicColor(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -57,12 +57,12 @@ enum JSONCodeTheme {
         }
     }
 
-    static let background = dynamicColor(light: (255, 255, 255), dark: (31, 32, 36))
-    static let plain = dynamicColor(light: (0, 0, 0), dark: (255, 255, 255))
-    static let key = dynamicColor(light: (131, 108, 40), dark: (191, 133, 85))
-    static let string = dynamicColor(light: (196, 26, 22), dark: (252, 106, 93))
-    static let number = dynamicColor(light: (28, 0, 207), dark: (65, 161, 192))
-    static let literal = dynamicColor(light: (170, 13, 145), dark: (252, 95, 163))
+    static let background = dynamicColor(light: (255, 255, 255), dark: (0x2B, 0x33, 0x40))
+    static let plain = dynamicColor(light: (0x5B, 0x65, 0x73), dark: (0xC4, 0xBF, 0xB3))
+    static let key = dynamicColor(light: (0x2B, 0x33, 0x40), dark: (0xF2, 0xED, 0xE0))
+    static let string = dynamicColor(light: (0x2F, 0x7D, 0x55), dark: (0x9F, 0xD4, 0xB0))
+    static let number = dynamicColor(light: (0x37, 0x67, 0xA6), dark: (0x9D, 0xBF, 0xEA))
+    static let literal = dynamicColor(light: (0x8A, 0x4F, 0xB8), dark: (0xC9, 0xA8, 0xE6))
 }
 
 /// Pre-built attributed text passed from a background rendering task to the main thread (`NSAttributedString`
@@ -216,6 +216,6 @@ struct FramedCodeTextView: View, Equatable {
         FastCodeTextView(content: content)
             .equatable()
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line))
     }
 }

@@ -42,9 +42,21 @@ Turning on certificate trust on the device is the one step Apple does not let an
 
 ## Features
 
-- **Traffic list** grouped by device and by app (from the User-Agent). GraphQL calls show their operation
-  name. *Hide noise* removes analytics, ads, images, fonts and video segments.
-- **Detail view** with formatted JSON, headers, Copy URL, and Copy cURL.
+- **Light and dark** in the icon's colours: ivory, ash and white. A rail on the left switches between
+  Traffic, Composer, Overrides and Setup (`⌘1`–`⌘4`), and holds the Auto / Light / Dark button.
+- **Device cards** for each device: a sparkline, calls, failures, p50 and its top apps (from the User-Agent).
+  Devices and apps sit side by side, three of each up front (pinned first, then the busiest) and the rest
+  under *More*.
+  Pick one to see only its calls, or hide one you don't care about.
+- **Traffic list** by time or by host. GraphQL calls show their operation name. *Hide noise* removes
+  analytics, ads, images, fonts and video segments.
+- **Filter language:** `status:4xx`, `method:POST`, `host:api`, `app:MyApp`, `is:failed`, `time>500`,
+  `-host:analytics`, or plain text. The `{ }` button lists every term.
+- **Call details:** a one-line summary, a tree view for JSON, headers, query parameters, timing, Copy cURL,
+  and Open in Composer.
+- **Export and open:** save calls as HAR, a Charles session (`.chlsj`), CSV, a Postman collection, cURL
+  commands or a Pigeon session, so Charles, Proxyman, browser dev tools and Postman can read them. Secrets
+  are hidden by default. Open (`⌘O`) or drop HAR, `.chlsj` and Pigeon files to read them in Pigeon.
 - **Overrides:** select a call and click *Override Response* to get a rule filled in with the real response,
   ready to edit. Match by method, host, path or GraphQL operation name. Set the status, headers, body and
   delay, or drop the connection. Rules are plain JSON: use Share › Export to keep a set in a repo for the
@@ -56,7 +68,7 @@ Turning on certificate trust on the device is the one step Apple does not let an
 - **AI agents (MCP):** Setup › AI Agents turns on a Model Context Protocol server at
   `http://127.0.0.1:9091/mcp`, reachable only from this Mac. Agents such as Cursor, Claude Code, VS Code
   and Claude Desktop can list and read captured calls, wait for the next matching call, send requests, and
-  add or remove overrides, so they can check what an app does over the network without a person reading
+  add or remove overrides, export calls to a file, so they can check what an app does over the network without a person reading
   the traffic. Setup shows the snippet for each client. ChatGPT connects only to servers on the internet,
   so it would need a tunnel to this Mac.
 - **Pinning-aware:** a host that rejects the certificate twice, from a device that otherwise trusts it,

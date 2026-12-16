@@ -1,156 +1,186 @@
 import InspectorCore
 import SwiftUI
+import UniformTypeIdentifiers
 
+/// The window: a narrow rail of screens on the left, the chosen screen on the right.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar()
-                .navigationSplitViewColumnWidth(min: 200, ideal: 230)
-        } detail: {
-            switch model.sidebarSelection ?? .allTraffic {
-            case .composer: ComposerView()
-            case .overrides: OverridesView()
-            case .setup: SetupView()
-            case .allTraffic, .device, .app: TrafficView()
-            }
-        }
-    }
-}
-
-private struct DeviceRow: View {
-    @Environment(AppModel.self) private var model
-    let entry: AppModel.DeviceEntry
-    let noun: String
-
-    var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(entry.name).lineLimit(1)
-                    if model.isPinned(.device, entry.id) { SidebarPin() }
-                }
-                if let detail = entry.detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-        } icon: {
-            Image(systemName: entry.systemImage)
-        }
-        .badge(entry.count)
-        .tag(AppModel.SidebarItem.device(entry.id))
-        .help([entry.name, entry.detail].compactMap { $0 }.joined(separator: " · "))
-        .contextMenu { PinButton(kind: .device, id: entry.id, noun: noun) }
-    }
-}
-
-private struct AppRow: View {
-    @Environment(AppModel.self) private var model
-    let app: AppModel.AppEntry
-
-    var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(app.name).lineLimit(1)
-                    if model.isPinned(.app, app.id) { SidebarPin() }
-                }
-                if let detail = app.detail {
-                    Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-            }
-        } icon: {
-            Image(systemName: app.isSystem ? "gearshape" : "app")
-        }
-        .badge(app.count)
-        .tag(AppModel.SidebarItem.app(app.id))
-        .help([app.name, app.detail].compactMap { $0 }.joined(separator: "\n"))
-        .contextMenu {
-            PinButton(kind: .app, id: app.id, noun: "App")
-            Divider()
-            Menu("Merge Into") {
-                ForEach(model.apps.filter { $0.id != app.id }) { other in
-                    Button(other.name) { model.mergeApp(app.id, into: other.id) }
-                }
-            }
-            .help("Count this app's calls as another app's, for names that belong to the same app")
-            if !app.merged.isEmpty {
-                Button("Separate Merged Apps") { model.separateMergedApps(from: app.id) }
-            }
-        }
-    }
-}
-
-private struct SidebarPin: View {
-    var body: some View {
-        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.red).help("Pinned")
-    }
-}
-
-private struct Sidebar: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
         @Bindable var model = model
-        List(selection: $model.sidebarSelection.deferred()) {
-            Section("Traffic") {
-                Label("All Traffic", systemImage: "arrow.left.arrow.right")
-                    .badge(model.records.count)
-                    .tag(AppModel.SidebarItem.allTraffic)
-            }
-            if !model.deviceEntries.isEmpty {
-                Section("Devices") {
-                    ForEach(model.deviceEntries) { DeviceRow(entry: $0, noun: "Device") }
+        HStack(spacing: 0) {
+            Rail()
+            Group {
+                switch model.screen {
+                case .traffic: TrafficView()
+                case .composer: ComposerView()
+                case .overrides: OverridesView()
+                case .setup: SetupView()
                 }
             }
-            if !model.simulatorEntries.isEmpty {
-                Section("Simulators") {
-                    ForEach(model.simulatorEntries) { DeviceRow(entry: $0, noun: "Simulator") }
-                }
-            }
-            if !model.apps.isEmpty {
-                Section("Apps") {
-                    ForEach(model.apps) { app in
-                        AppRow(app: app)
-                    }
-                }
-            }
-            Section("Tools") {
-                Label("Composer", systemImage: "paperplane")
-                    .tag(AppModel.SidebarItem.composer)
-                    .help("Build and send requests, or edit and resend captured calls")
-                Label("Overrides", systemImage: "square.and.pencil")
-                    .badge(model.activeRuleCount)
-                    .tag(AppModel.SidebarItem.overrides)
-                Label("Setup", systemImage: "gearshape")
-                    .tag(AppModel.SidebarItem.setup)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.bg)
         }
-        .safeAreaInset(edge: .bottom) { StatusFooter() }
+        .foregroundStyle(Theme.text)
+        .tint(Theme.primary)
+        .ignoresSafeArea(.container, edges: .top)
+        .sheet(item: $model.exportRequest) { request in
+            ExportSheet(request: request)
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in AppModel.shared.openLogFile(url) }
+                }
+            }
+            return !providers.isEmpty
+        }
     }
 }
 
-private struct StatusFooter: View {
+private struct Rail: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let error = model.proxyError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-            } else {
-                Label("Proxy on \(model.proxyHost):\(String(model.port))", systemImage: "circle.fill")
-                    .foregroundStyle(.green)
-                    .textSelection(.enabled)
+        VStack(spacing: 6) {
+            // Room for the window's close, minimise and zoom buttons.
+            Color.clear.frame(height: 34)
+            ForEach(Array(AppModel.Screen.allCases.enumerated()), id: \.element) { index, screen in
+                RailButton(screen: screen, number: index + 1, badge: badge(for: screen))
             }
-            if model.isCapturingMac {
-                Label("Capturing this Mac", systemImage: "laptopcomputer")
-                    .foregroundStyle(.secondary)
+            Spacer()
+            AppearanceButton()
+            ProxyStatus()
+        }
+        .padding(.bottom, 12)
+        .frame(width: 68)
+        .frame(maxHeight: .infinity)
+        .background(Theme.rail)
+    }
+
+    private func badge(for screen: AppModel.Screen) -> String? {
+        switch screen {
+        case .traffic: return model.records.isEmpty ? nil : Self.short(model.records.count)
+        case .overrides: return model.activeRuleCount > 0 ? String(model.activeRuleCount) : nil
+        case .setup: return model.proxyError != nil ? "!" : nil
+        case .composer: return nil
+        }
+    }
+
+    static func short(_ count: Int) -> String {
+        count >= 1000 ? String(format: "%.1fk", Double(count) / 1000) : String(count)
+    }
+}
+
+private struct RailButton: View {
+    @Environment(AppModel.self) private var model
+    let screen: AppModel.Screen
+    let number: Int
+    let badge: String?
+
+    var body: some View {
+        let selected = model.screen == screen
+        Button {
+            model.screen = screen
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: screen.systemImage)
+                    .font(.system(size: 17, weight: .regular))
+                    .frame(height: 22)
+                Text(screen.rawValue)
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+            }
+            .frame(width: 58, height: 50)
+            .foregroundStyle(selected ? Theme.railOn : Theme.railText)
+            .background(selected ? Theme.railOnBackground : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) {
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 15)
+                        .foregroundStyle(screen == .setup ? Color.white : Color(hex: 0x2B3340))
+                        .background(screen == .setup ? Color(hex: 0xC2413A) : Theme.railOn, in: Capsule())
+                        .offset(x: -2, y: 2)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if screen == .traffic {
+                    Circle()
+                        .fill(model.isRecording ? Color(hex: 0x7FC69A) : Theme.railText.opacity(0.5))
+                        .frame(width: 6, height: 6)
+                        .offset(x: 7, y: 7)
+                        .help(model.isRecording ? "Recording" : "Paused")
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(KeyEquivalent(Character(String(number))), modifiers: .command)
+        .help("\(screen.rawValue) (⌘\(number))")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Light, dark or Auto (follows the Mac). A click moves to the next one; right-click to pick one.
+private struct AppearanceButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let current = model.appearance
+        Button {
+            let all = Appearance.allCases
+            model.appearance = all[(all.firstIndex(of: current)! + 1) % all.count]
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: current.systemImage).font(.system(size: 14))
+                Text(current == .system ? "Auto" : current.rawValue).font(.system(size: 9.5))
+            }
+            .foregroundStyle(Theme.railText)
+            .frame(width: 58, height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Appearance: \(current == .system ? "Auto, following the Mac" : current.rawValue). Click for the next one.")
+        .contextMenu {
+            ForEach(Appearance.allCases) { option in
+                Button {
+                    model.appearance = option
+                } label: {
+                    Label(option == .system ? "Auto" : option.rawValue,
+                          systemImage: option == current ? "checkmark" : option.systemImage)
+                }
             }
         }
-        .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .accessibilityLabel("Appearance")
+        .accessibilityValue(current == .system ? "Auto" : current.rawValue)
+    }
+}
+
+private struct ProxyStatus: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.screen = .setup
+        } label: {
+            VStack(spacing: 3) {
+                Circle()
+                    .fill(model.proxyError == nil ? Color(hex: 0x7FC69A) : Color(hex: 0xEE8A80))
+                    .frame(width: 8, height: 8)
+                Text(":" + String(model.port))
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(Theme.railText)
+                if model.isCapturingMac {
+                    Text("Mac on").font(.system(size: 9)).foregroundStyle(Theme.railText)
+                }
+            }
+            .frame(width: 58)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(model.proxyError ?? "Proxy on \(model.proxyHost):\(String(model.port))\(model.isCapturingMac ? ", capturing this Mac" : "")")
     }
 }

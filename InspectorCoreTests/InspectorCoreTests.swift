@@ -454,7 +454,7 @@ final class BodyFormatTests: XCTestCase {
     func testJSONOffersPrettyAndFlattenedTable() {
         let body = #"{"data":{"items":[{"id":7,"live":true}],"name":null}}"#
         let content = BodyContent(data: Data(body.utf8), contentType: "application/json")
-        XCTAssertEqual(content.availableFormats, [.json, .table, .raw, .hex])
+        XCTAssertEqual(content.availableFormats, [.tree, .json, .table, .raw, .hex])
         XCTAssertEqual(content.tableRows, [
             KeyValue("data.items[0].id", "7"), KeyValue("data.items[0].live", "true"), KeyValue("data.name", "null")
         ])
@@ -751,6 +751,24 @@ final class AppAttributionTests: XCTestCase {
 }
 
 final class AppleTVInstallerTests: XCTestCase {
+    func testParsesInstalledProfiles() {
+        let json = """
+        {"result": {"configurationProfiles": [{"identifier": "com.networkinspector.profile", "name": "Pigeon",
+          "payloadTypes": ["com.apple.security.root", "com.apple.wifi.managed"]}], "provisioningProfiles": []}}
+        """
+        XCTAssertEqual(AppleTVInstaller.parse(profilesJSON: Data(json.utf8)), ["com.networkinspector.profile"])
+        XCTAssertEqual(AppleTVInstaller.parse(profilesJSON: Data(#"{"result": {"configurationProfiles": []}}"#.utf8)), [])
+        XCTAssertNil(AppleTVInstaller.parse(profilesJSON: Data("{}".utf8)))
+    }
+
+    func testRemovalOutcomes() {
+        XCTAssertEqual(AppleTVInstaller.removalOutcome(succeeded: true, output: "Removing configuration profile:\n  Identifier: com.networkinspector.profile\n"), .removed)
+        XCTAssertEqual(AppleTVInstaller.removalOutcome(succeeded: false, output: "ERROR: The configuration profile (Identifier: com.networkinspector.profile) was not found. (com.apple.dt.CoreDeviceError error 22701 (0x58AD))"), .notFound)
+        XCTAssertEqual(AppleTVInstaller.removalOutcome(succeeded: false, output: "ERROR: The device is not able to fulfill the requested usage assertion requirements. (com.apple.dt.CoreDeviceError error 4016 (0xFB0))"),
+                       .failed("The TV is asleep or can't be reached. Wake it with the remote and try again."))
+        XCTAssertEqual(AppleTVInstaller.removalOutcome(succeeded: false, output: ""), .failed("devicectl couldn't remove the profile."))
+    }
+
     func testPairedAppleTVsFromDevicectlJSON() {
         let json = #"""
         {"result":{"devices":[
@@ -1066,5 +1084,253 @@ final class EventCollector: @unchecked Sendable {
     var updated: [HTTPRecord] {
         lock.lock(); defer { lock.unlock() }
         return events.compactMap { if case .updated(let record) = $0 { return record } else { return nil } }
+    }
+}
+
+final class LogExportTests: XCTestCase {
+    private func call(_ url: String = "https://api.example.com/v2/feed?page=1&access_token=abc", status: Int = 200,
+                      body: String = #"{"items":[1,2]}"#, override: String? = nil) -> HTTPRecord {
+        var record = HTTPRecord(
+            startedAt: Date(timeIntervalSince1970: 1_800_000_000.25), clientAddress: "192.168.1.42", method: "POST", url: URL(string: url)!,
+            requestHeaders: [HeaderField(name: "Authorization", value: "Bearer secret"), HeaderField(name: "Content-Type", value: "application/json"),
+                             HeaderField(name: "Cookie", value: "sid=1; theme=dark")],
+            requestBody: Data(#"{"user":"jane","password":"hunter2"}"#.utf8), graphQLOperation: nil)
+        record.state = .completed
+        record.statusCode = status
+        record.responseHeaders = [HeaderField(name: "Content-Type", value: "application/json"),
+                                  HeaderField(name: "Set-Cookie", value: "sid=xyz; Path=/; HttpOnly")]
+        record.responseBody = Data(body.utf8)
+        record.responseSize = record.responseBody.count
+        record.duration = 0.182
+        record.waitDuration = 0.150
+        record.overrideName = override
+        return record
+    }
+
+    private func object(_ data: Data) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testHARHasTheRequiredFields() throws {
+        let data = try LogExporter.export([call()], as: .har, options: ExportOptions(redactSecrets: false))
+        let log = try XCTUnwrap(try object(data)["log"] as? [String: Any])
+        XCTAssertEqual(log["version"] as? String, "1.2")
+        let entry = try XCTUnwrap((log["entries"] as? [[String: Any]])?.first)
+        XCTAssertEqual(entry["time"] as? Double, 182)
+        let timings = try XCTUnwrap(entry["timings"] as? [String: Any])
+        XCTAssertEqual(timings["wait"] as? Double, 150)
+        XCTAssertEqual(timings["receive"] as? Double, 32)
+        let response = try XCTUnwrap(entry["response"] as? [String: Any])
+        XCTAssertEqual(response["status"] as? Int, 200)
+        XCTAssertEqual(response["statusText"] as? String, "OK")
+        XCTAssertEqual((response["content"] as? [String: Any])?["text"] as? String, #"{"items":[1,2]}"#)
+        let request = try XCTUnwrap(entry["request"] as? [String: Any])
+        XCTAssertEqual((request["queryString"] as? [[String: String]])?.first?["name"], "page")
+        XCTAssertNotNil(request["postData"])
+    }
+
+    func testHARRoundTrip() throws {
+        let original = call(override: "Feed fails")
+        let data = try LogExporter.export([original], as: .har, options: ExportOptions(redactSecrets: false))
+        let result = try LogImporter.read(data, fileName: "teammate.har")
+        XCTAssertEqual(result.format, .har)
+        let record = try XCTUnwrap(result.records.first)
+        XCTAssertEqual(record.url, original.url)
+        XCTAssertEqual(record.method, "POST")
+        XCTAssertEqual(record.statusCode, 200)
+        XCTAssertEqual(record.responseBody, original.responseBody)
+        XCTAssertEqual(record.requestBody, original.requestBody)
+        XCTAssertEqual(record.clientAddress, "file:teammate.har")
+        XCTAssertEqual(record.overrideName, "Feed fails")
+        XCTAssertEqual(record.duration ?? 0, 0.182, accuracy: 0.0001)
+        XCTAssertEqual(record.startedAt.timeIntervalSince1970, original.startedAt.timeIntervalSince1970, accuracy: 0.001)
+    }
+
+    func testSecretsAreHiddenByDefault() throws {
+        let text = String(decoding: try LogExporter.export([call()], as: .har), as: UTF8.self)
+        XCTAssertFalse(text.contains("Bearer secret"))
+        XCTAssertFalse(text.contains("hunter2"))
+        XCTAssertFalse(text.contains("access_token=abc"))
+        XCTAssertFalse(text.contains("xyz"))
+        XCTAssertTrue(text.contains("sid=redacted; theme=redacted"))
+        XCTAssertTrue(text.contains("sid=redacted; Path=/; HttpOnly"))
+        XCTAssertTrue(text.contains("jane"), "Fields that aren't secrets stay")
+        XCTAssertTrue(text.contains("page=1"))
+    }
+
+    func testBodiesCanBeLeftOut() throws {
+        let data = try LogExporter.export([call()], as: .har, options: ExportOptions(includeBodies: false))
+        let entry = try XCTUnwrap(((try object(data)["log"] as? [String: Any])?["entries"] as? [[String: Any]])?.first)
+        let content = try XCTUnwrap((entry["response"] as? [String: Any])?["content"] as? [String: Any])
+        XCTAssertNil(content["text"])
+        XCTAssertEqual(content["size"] as? Int, 15, "The size of the real body is kept")
+    }
+
+    func testMockedCallsCanBeLeftOut() {
+        let records = [call(), call(override: "Mock")]
+        XCTAssertEqual(LogExporter.exportable(records, as: .csv, options: ExportOptions(includeMocked: false)).count, 1)
+        XCTAssertEqual(LogExporter.exportable(records, as: .csv, options: ExportOptions()).count, 2)
+    }
+
+    func testCallsWithoutAnAnswerAreLeftOutOfHAR() {
+        var pending = call()
+        pending.state = .pending
+        var tunneled = call()
+        tunneled.state = .tunneled("Pinned")
+        XCTAssertEqual(LogExporter.exportable([pending, tunneled, call()], as: .har, options: ExportOptions()).count, 1)
+        XCTAssertEqual(LogExporter.exportable([pending, tunneled, call()], as: .pigeon, options: ExportOptions()).count, 3)
+    }
+
+    func testCharlesRoundTrip() throws {
+        let original = call()
+        let data = try LogExporter.export([original], as: .charles, options: ExportOptions(redactSecrets: false))
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual(entries.first?["host"] as? String, "api.example.com")
+        XCTAssertEqual(entries.first?["query"] as? String, "page=1&access_token=abc")
+        let result = try LogImporter.read(data, fileName: "session.chlsj")
+        XCTAssertEqual(result.format, .charles)
+        let record = try XCTUnwrap(result.records.first)
+        XCTAssertEqual(record.url, original.url)
+        XCTAssertEqual(record.statusCode, 200)
+        XCTAssertEqual(record.responseBody, original.responseBody)
+        XCTAssertEqual(record.waitDuration ?? 0, 0.150, accuracy: 0.0001)
+    }
+
+    func testPigeonSessionKeepsEverything() throws {
+        var original = call(override: "Mock")
+        original.localOrigin = .simulator(udid: "ABC", app: "MyApp")
+        original.tunnelUserAgent = "MyApp/1.0"
+        var failed = call()
+        failed.state = .failed("Timed out")
+        let data = try LogExporter.export([original, failed], as: .pigeon, options: ExportOptions(redactSecrets: false))
+        let result = try LogImporter.read(data, fileName: "x.pigeon")
+        XCTAssertEqual(result.format, .pigeon)
+        let record = try XCTUnwrap(result.records.first)
+        XCTAssertEqual(record.id, original.id)
+        XCTAssertEqual(record.localOrigin, original.localOrigin)
+        XCTAssertEqual(record.clientAddress, "192.168.1.42")
+        XCTAssertEqual(record.tunnelUserAgent, "MyApp/1.0")
+        XCTAssertEqual(record.overrideName, "Mock")
+        XCTAssertEqual(record.waitDuration, original.waitDuration)
+        XCTAssertEqual(result.records.last?.state, .failed("Timed out"))
+    }
+
+    func testCSVQuotesFieldsWithCommas() throws {
+        var record = call("https://api.example.com/search?q=a,b")
+        record.overrideName = #"Say "hi""#
+        let text = String(decoding: try LogExporter.export([record], as: .csv, options: ExportOptions(redactSecrets: false)), as: UTF8.self)
+        let lines = text.components(separatedBy: "\r\n")
+        XCTAssertTrue(lines[0].hasPrefix("Started,Device,App,Method,Status,URL"))
+        XCTAssertTrue(lines[1].contains(#""https://api.example.com/search?q=a,b""#))
+        XCTAssertTrue(lines[1].contains(#""Say ""hi""""#))
+    }
+
+    func testPostmanCollectionGroupsByHost() throws {
+        let data = try LogExporter.export([call(), call("https://cdn.example.com/a")], as: .postman, title: "My log")
+        let collection = try object(data)
+        XCTAssertEqual((collection["info"] as? [String: Any])?["schema"] as? String,
+                       "https://schema.getpostman.com/json/collection/v2.1.0/collection.json")
+        let folders = try XCTUnwrap(collection["item"] as? [[String: Any]])
+        XCTAssertEqual(folders.map { $0["name"] as? String }, ["api.example.com", "cdn.example.com"])
+        let request = try XCTUnwrap(((folders[0]["item"] as? [[String: Any]])?.first)?["request"] as? [String: Any])
+        XCTAssertEqual(request["method"] as? String, "POST")
+        XCTAssertEqual((request["body"] as? [String: Any])?["mode"] as? String, "raw")
+    }
+
+    func testCurlScriptHasOneCommandPerCall() throws {
+        let text = String(decoding: try LogExporter.export([call(), call()], as: .curl), as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix("#!/bin/sh"))
+        XCTAssertEqual(text.components(separatedBy: "\ncurl -X POST").count, 3)
+        XCTAssertFalse(text.contains("Bearer secret"))
+    }
+
+    func testCharlesBinarySessionExplainsWhatToDo() {
+        XCTAssertThrowsError(try LogImporter.read(Data([0, 1, 2]), fileName: "old.chls")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Export Session"))
+        }
+    }
+
+    func testUnknownFileIsRefused() {
+        XCTAssertThrowsError(try LogImporter.read(Data(#"{"hello":1}"#.utf8), fileName: "x.json"))
+    }
+
+    func testHARFromAnotherToolReads() throws {
+        let har = #"""
+        {"log":{"version":"1.2","creator":{"name":"WebInspector","version":"537.36"},"entries":[
+          {"startedDateTime":"2026-12-16T10:43:01.123Z","time":95.5,
+           "request":{"method":"GET","url":"https://api.example.com/v1/me","httpVersion":"h2","headers":[{"name":":authority","value":"api.example.com"},{"name":"accept","value":"*/*"}],"queryString":[],"cookies":[],"headersSize":-1,"bodySize":0},
+           "response":{"status":404,"statusText":"","httpVersion":"h2","headers":[],"cookies":[],"content":{"size":9,"mimeType":"text/plain","text":"Tm90IGZvdW5k","encoding":"base64"},"redirectURL":"","headersSize":-1,"bodySize":-1},
+           "cache":{},"timings":{"blocked":1,"dns":-1,"connect":-1,"send":0.5,"wait":80,"receive":14}},
+          {"startedDateTime":"2026-12-16T10:43:02Z","time":0,"request":{"method":"GET","url":"not a url"},"response":{}}
+        ]}}
+        """#
+        let result = try LogImporter.read(Data(har.utf8), fileName: "chrome.har")
+        XCTAssertEqual(result.records.count, 1)
+        XCTAssertEqual(result.skipped, 1)
+        let record = try XCTUnwrap(result.records.first)
+        XCTAssertEqual(record.statusCode, 404)
+        XCTAssertEqual(String(decoding: record.responseBody, as: UTF8.self), "Not found")
+        XCTAssertEqual(record.requestHeaders.map(\.name), ["accept"], "HTTP/2 pseudo-headers are dropped")
+        XCTAssertEqual(record.waitDuration ?? 0, 0.0815, accuracy: 0.0001)
+    }
+}
+
+final class TrafficQueryTests: XCTestCase {
+    private func call(_ url: String, method: String = "GET", status: Int? = 200, duration: TimeInterval = 0.1) -> HTTPRecord {
+        var record = HTTPRecord(clientAddress: "1.2.3.4", method: method, url: URL(string: url)!, requestHeaders: [],
+                                requestBody: Data(), graphQLOperation: nil)
+        if let status { record.state = .completed; record.statusCode = status }
+        record.duration = duration
+        return record
+    }
+
+    func testPlainWordsMatchTheURL() {
+        XCTAssertTrue(TrafficQuery("feed").matches(call("https://api.example.com/v2/feed")))
+        XCTAssertFalse(TrafficQuery("profile").matches(call("https://api.example.com/v2/feed")))
+        XCTAssertTrue(TrafficQuery("").matches(call("https://a.example.com/")))
+    }
+
+    func testStatusTerms() {
+        let notFound = call("https://a.example.com/", status: 404)
+        XCTAssertTrue(TrafficQuery("status:4xx").matches(notFound))
+        XCTAssertTrue(TrafficQuery("status:404").matches(notFound))
+        XCTAssertTrue(TrafficQuery("status:>=400").matches(notFound))
+        XCTAssertFalse(TrafficQuery("status:>404").matches(notFound))
+        XCTAssertTrue(TrafficQuery("status:400-499").matches(notFound))
+        XCTAssertFalse(TrafficQuery("status:5xx").matches(notFound))
+    }
+
+    func testFieldsFlagsAndNegation() {
+        let post = call("https://api.example.com/graphql", method: "POST", status: 500, duration: 1.4)
+        XCTAssertTrue(TrafficQuery("method:post host:api is:failed time>500").matches(post))
+        XCTAssertTrue(TrafficQuery("is:slow").matches(post))
+        XCTAssertFalse(TrafficQuery("-host:api").matches(post))
+        XCTAssertFalse(TrafficQuery("time<1s").matches(post))
+        XCTAssertTrue(TrafficQuery("app:MyApp").matches(post, app: "MyApp TV"))
+        XCTAssertFalse(TrafficQuery("is:mocked").matches(post))
+    }
+
+    func testURLsStayPlainText() {
+        let query = TrafficQuery("https://api.example.com")
+        XCTAssertEqual(query.clauses.first?.term, .text("https://api.example.com"))
+        XCTAssertTrue(query.matches(call("https://api.example.com/x")))
+    }
+
+    func testUnknownFlagIsReported() {
+        XCTAssertEqual(TrafficQuery("is:weird feed").problems, ["is:weird"])
+    }
+}
+
+final class JSONTreeTests: XCTestCase {
+    func testTreeShowsKeysValuesAndCounts() {
+        let content = BodyContent(data: Data(#"{"b":[1,"x"],"a":{"ok":true,"none":null}}"#.utf8), contentType: "application/json")
+        XCTAssertEqual(content.availableFormats.first, .tree)
+        let tree = content.jsonTree
+        XCTAssertEqual(tree.map(\.key), ["a", "b"])
+        XCTAssertEqual(tree[0].value, "{ 2 fields }")
+        XCTAssertEqual(tree[0].children?.map(\.value), ["null", "true"])
+        XCTAssertEqual(tree[1].children?.map(\.path), ["b[0]", "b[1]"])
+        XCTAssertEqual(tree[1].children?[1].value, "\"x\"")
+        XCTAssertEqual(tree[1].children?[0].kind, .number)
     }
 }

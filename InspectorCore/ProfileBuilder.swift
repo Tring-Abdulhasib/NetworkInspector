@@ -29,12 +29,15 @@ public struct ProfileSettings: Codable, Equatable, Sendable {
 /// Builds the same `.mobileconfig` Apple Configurator produces: the root certificate, plus a Wi-Fi network
 /// whose proxy points at this Mac.
 public enum ProfileBuilder {
+    /// The profile's PayloadIdentifier. It never changes, so a newer profile replaces the old one and
+    /// `devicectl device profile remove` can find it.
+    public static let identifier = "com.networkinspector.profile"
 
     public static func build(certificateDER: [UInt8], settings: ProfileSettings) throws -> Data {
         // Identifiers come from the certificate, so reinstalling a newer profile replaces the old one
         // instead of piling up duplicates on the device.
         let seed = Array(SHA256.hash(data: certificateDER))
-        let base = "com.networkinspector.profile"
+        let base = identifier
 
         var payloads: [[String: Any]] = [[
             "PayloadType": "com.apple.security.root",

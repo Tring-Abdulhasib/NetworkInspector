@@ -2,90 +2,151 @@ import AppKit
 import InspectorCore
 import SwiftUI
 
+/// Traffic, as in mockup D: the header and device cards, the filter bar, then the calls on the left and
+/// the chosen call's details on the right.
 struct TrafficView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("callListWidth") private var listWidth = 500.0
+    @State private var dragStart: Double?
 
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
+            TrafficTop()
             if model.activeRuleCount > 0 {
                 OverridesBanner(count: model.activeRuleCount)
             }
-            VSplitView {
-                Group {
-                    switch model.trafficLayout {
-                    case .byHost: HostGroupedTable()
-                    case .list: TrafficTable()
-                    }
+            FilterBar()
+            GeometryReader { proxy in
+                let maxWidth = max(360, proxy.size.width - 420)
+                let width = min(max(listWidth, 360), maxWidth)
+                HStack(spacing: 0) {
+                    CallList().frame(width: width)
+                    Rectangle().fill(Theme.line).frame(width: 1)
+                        .overlay {
+                            Color.clear.frame(width: 7)
+                                .contentShape(Rectangle())
+                                .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                                .gesture(DragGesture(minimumDistance: 1)
+                                    .onChanged { value in
+                                        let start = dragStart ?? width
+                                        if dragStart == nil { dragStart = start }
+                                        listWidth = min(max(start + value.translation.width, 360), maxWidth)
+                                    }
+                                    .onEnded { _ in dragStart = nil })
+                                .onTapGesture(count: 2) { listWidth = 500 }
+                                .help("Drag to resize the list. Double-click to reset.")
+                        }
+                    DetailArea().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
-                Group {
-                    if let record = model.selectedRecord {
-                        RecordDetailView(record: record)
-                    } else {
-                        ContentUnavailableView(
-                            model.records.isEmpty ? "Waiting for traffic" : "Select a call",
-                            systemImage: "arrow.left.arrow.right",
-                            description: Text(model.records.isEmpty
-                                ? "Open Setup to connect this Mac, a simulator, an iPhone or an Apple TV."
-                                : "Its request and response appear here.")
-                        )
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .searchable(text: $model.searchText, prompt: "Filter by URL, GraphQL operation or status")
-        .toolbar {
-            ToolbarItemGroup {
-                Picker("Layout", selection: $model.trafficLayout) {
-                    Label("By Host", systemImage: "list.bullet.indent").tag(AppModel.TrafficLayout.byHost)
-                    Label("List", systemImage: "list.bullet").tag(AppModel.TrafficLayout.list)
-                }
-                .pickerStyle(.segmented)
-                .help("Group calls by base URL, or show them as one list in time order")
-                if model.trafficLayout == .byHost {
-                    Menu {
-                        Button("Expand All") { model.expandAllHosts() }
-                        Button("Collapse All") { model.collapseAllHosts() }
-                    } label: {
-                        Label("Expand", systemImage: "rectangle.expand.vertical")
+        .background(Theme.bg)
+    }
+}
+
+private struct DetailArea: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let record = model.selectedRecord {
+            RecordDetailView(record: record)
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "arrow.left.arrow.right").font(.system(size: 26)).foregroundStyle(Theme.text3)
+                Text(model.records.isEmpty ? "Waiting for traffic" : "Select a call")
+                    .font(.system(size: 14, weight: .semibold))
+                Text(model.records.isEmpty
+                     ? "Open Setup to connect this Mac, a simulator, an iPhone or an Apple TV, or open a HAR or Charles file."
+                     : "Its response, request, headers and timing appear here.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
+                if model.records.isEmpty {
+                    HStack {
+                        Button("Open Setup") { model.screen = .setup }.buttonStyle(.headerProminent)
+                        Button("Open a File…") { model.chooseLogFile() }.buttonStyle(.header)
                     }
-                    .help("Expand or collapse every host")
+                    .padding(.top, 4)
                 }
-                Toggle(isOn: $model.showPinnedOnly) {
-                    Label("Pinned only", systemImage: model.showPinnedOnly ? "pin.fill" : "pin")
+            }
+            .frame(maxWidth: 380)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.bg)
+        }
+    }
+}
+
+// MARK: - Header and device cards
+
+private struct TrafficTop: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Traffic").font(.system(size: 16, weight: .semibold))
+                Text(scope).font(.system(size: 12)).foregroundStyle(Theme.text2).lineLimit(1)
+                Spacer(minLength: 12)
+                if let message = model.fileMessage {
+                    Label(message.text, systemImage: message.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(message.isError ? Theme.bad : Theme.accent)
+                        .lineLimit(2)
+                        .frame(maxWidth: 380, alignment: .trailing)
+                        .transition(.opacity)
                 }
-                .help("Show only calls to pinned hosts and endpoints")
-                Toggle(isOn: $model.hideNoise) {
-                    Label("Hide noise", systemImage: "line.3.horizontal.decrease.circle")
-                }
-                .help("Hide analytics, ads, images, fonts and video segments")
                 Button {
                     model.isRecording.toggle()
                 } label: {
-                    Label(model.isRecording ? "Pause" : "Record",
-                          systemImage: model.isRecording ? "pause.circle" : "record.circle")
+                    HStack(spacing: 6) {
+                        if model.isRecording {
+                            Circle().fill(Theme.bad).frame(width: 8, height: 8)
+                        } else {
+                            RoundedRectangle(cornerRadius: 2).fill(Theme.text2).frame(width: 8, height: 8)
+                        }
+                        Text(model.isRecording ? "Pause" : "Record")
+                    }
                 }
+                .buttonStyle(.header)
                 .help(model.isRecording ? "Pause recording (⌘R)" : "Resume recording (⌘R)")
-                Button {
-                    model.clearTraffic()
-                } label: {
-                    Label("Clear", systemImage: "trash")
+                Button("Export…") { model.openExport(.shown) }
+                    .buttonStyle(.header)
+                    .disabled(model.records.isEmpty)
+                    .help("Save calls as HAR, Charles, CSV, Postman, cURL or a Pigeon session (⇧⌘E)")
+                Button("Open…") { model.chooseLogFile() }
+                    .buttonStyle(.header)
+                    .help("Open a HAR, Charles .chlsj or Pigeon file (⌘O). You can also drop one on the window.")
+                Button("Clear") { model.clearTraffic() }
+                    .buttonStyle(.header)
+                    .help("Clear traffic (⌘K)")
+                Button(model.showsDeviceCards && !model.cardsAutoCollapsed ? "Collapse cards" : "Show cards") {
+                    if model.cardsAutoCollapsed {
+                        model.cardsAutoCollapsed = false
+                        model.showsDeviceCards = true
+                    } else {
+                        model.showsDeviceCards.toggle()
+                    }
                 }
-                .help("Clear traffic (⌘K)")
+                .buttonStyle(.header)
+                .foregroundStyle(Theme.text2)
+                .disabled(model.records.isEmpty)
+            }
+            if !model.records.isEmpty {
+                DeviceStrip()
             }
         }
-        .navigationTitle(title)
+        .padding(.horizontal, 18)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .animation(.default, value: model.fileMessage)
     }
 
-    private var title: String {
-        switch model.sidebarSelection {
-        case .device(let id): return model.deviceLabel(for: id)
-        case .app(let key): return model.appName(forKey: key)
-        default: return "All Traffic"
-        }
+    private var scope: String {
+        var parts: [String] = []
+        parts.append(model.deviceFilter.map(model.deviceLabel(for:)) ?? "All devices")
+        if let app = model.appFilter { parts.append(model.appName(forKey: app)) }
+        parts.append("\(model.records.count.formatted()) calls")
+        parts.append(model.isRecording ? "updates as calls arrive" : "paused")
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -94,264 +155,1030 @@ private struct OverridesBanner: View {
     let count: Int
 
     var body: some View {
-        HStack {
-            Image(systemName: "exclamationmark.triangle.fill")
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn)
             Text(count == 1 ? "1 override is on: matching calls get local data, not the real server."
                             : "\(count) overrides are on: matching calls get local data, not the real server.")
             Spacer()
-            Button("Show") { model.sidebarSelection = .overrides }
+            Button("Show") { model.screen = .overrides }.buttonStyle(.header)
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.18))
+        .font(.system(size: 12))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 5)
+        .background(Theme.tone(status: 400).bg)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
 }
 
-private struct TrafficTable: View {
+/// Under the Traffic header: Devices and Apps side by side. Each shows "All" and three more up front (pinned
+/// first, then the busiest, and always the chosen one); the rest are in its More menu.
+private struct DeviceStrip: View {
     @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let compact = !model.showsDeviceCards || model.cardsAutoCollapsed || model.deviceFilter != nil
+        let devices = AppModel.upfront(
+            model.deviceSummaries.sorted { ($0.isPinned ? 0 : 1, -$0.count, $0.name) < ($1.isPinned ? 0 : 1, -$1.count, $1.name) },
+            selected: model.deviceFilter)
+        let apps = AppModel.upfront(model.appSummaries, selected: model.appFilter)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 14) {
+                StripSection(title: "Devices") {
+                    if compact {
+                        DeviceChip(title: "All devices", perMinute: model.allPerMinute, errors: model.errorCount,
+                                   pinned: false, selected: model.deviceFilter == nil) {
+                            model.deviceFilter = nil
+                        }
+                        .help("Show every device's calls")
+                        ForEach(devices.shown) { summary in
+                            DeviceChip(title: summary.name, perMinute: summary.perMinute, errors: summary.errors,
+                                       pinned: summary.isPinned, selected: model.deviceFilter == summary.id) {
+                                model.deviceFilter = summary.id
+                            }
+                            .contextMenu { DeviceMenu(summary: summary) }
+                            .help([summary.name, summary.detail].compactMap { $0 }.joined(separator: " · "))
+                        }
+                    } else {
+                        AllDevicesCard()
+                        ForEach(devices.shown) { DeviceCard(summary: $0) }
+                    }
+                    if !devices.more.isEmpty || !model.hiddenDevices.isEmpty {
+                        MoreDevices(more: devices.more, tall: !compact)
+                    }
+                }
+                Rectangle().fill(Theme.line).frame(width: 1, height: compact ? 30 : 118).padding(.top, 17)
+                StripSection(title: model.deviceFilter.map { "Apps on " + model.deviceLabel(for: $0) } ?? "Apps") {
+                    if compact {
+                        DeviceChip(title: "All apps", perMinute: nil, errors: nil, pinned: false,
+                                   selected: model.appFilter == nil) {
+                            model.appFilter = nil
+                        }
+                        .help("Show every app's calls")
+                        ForEach(apps.shown) { app in AppChip(app: app) }
+                        if !apps.more.isEmpty { MoreApps(more: apps.more) }
+                    } else {
+                        AppsCard(shown: apps.shown, more: apps.more)
+                    }
+                }
+            }
+            .padding(.bottom, 2)
+        }
+        .animation(.snappy(duration: 0.2), value: compact)
+    }
+}
+
+/// A small caption over a group of chips or cards.
+private struct StripSection<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold)).kerning(0.6)
+                .foregroundStyle(Theme.text3)
+                .lineLimit(1)
+            HStack(spacing: 6) { content() }
+        }
+    }
+}
+
+/// The devices that are not shown up front, and the hidden ones.
+private struct MoreDevices: View {
+    @Environment(AppModel.self) private var model
+    let more: [AppModel.DeviceSummary]
+    let tall: Bool
+
+    var body: some View {
+        Menu {
+            ForEach(more) { summary in
+                Menu {
+                    DeviceMenu(summary: summary)
+                } label: {
+                    Text(MoreMenuText.label(name: summary.name, pinned: summary.isPinned, count: summary.count, errors: summary.errors))
+                } primaryAction: {
+                    model.deviceFilter = summary.id
+                }
+            }
+            if !model.hiddenDevices.isEmpty {
+                if !more.isEmpty { Divider() }
+                Button("Show \(model.hiddenDevices.count) Hidden Device\(model.hiddenDevices.count == 1 ? "" : "s")") {
+                    model.showHiddenDevices()
+                }
+            }
+        } label: {
+            MoreLabel(text: more.isEmpty ? "\(model.hiddenDevices.count) hidden" : "\(more.count) more", tall: tall)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Pick another device, or show hidden ones. Choose a device's arrow to pin, merge apps, export or hide it.")
+    }
+}
+
+/// The apps that are not shown up front.
+private struct MoreApps: View {
+    @Environment(AppModel.self) private var model
+    let more: [AppModel.AppSummary]
+    var tall = false
+
+    var body: some View {
+        Menu {
+            ForEach(more) { app in
+                Menu {
+                    AppItemMenu(app: app)
+                } label: {
+                    Text(MoreMenuText.label(name: app.name, pinned: app.isPinned, count: app.count, errors: app.errors))
+                } primaryAction: {
+                    model.appFilter = app.id
+                }
+            }
+        } label: {
+            MoreLabel(text: "\(more.count) more", tall: tall)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Pick another app. Choose an app's arrow to pin or merge it.")
+    }
+}
+
+private enum MoreMenuText {
+    static func label(name: String, pinned: Bool, count: Int, errors: Int) -> String {
+        "\(name)\(pinned ? " (pinned)" : "") · \(count.formatted()) calls" + (errors > 0 ? " · \(errors) failed" : "")
+    }
+}
+
+private struct MoreLabel: View {
+    let text: String
+    let tall: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: tall ? 10 : 15)
+        HStack(spacing: 4) {
+            Text(text)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(Theme.text2)
+        .padding(.horizontal, 12)
+        .frame(height: tall ? 118 : 30)
+        .background(Theme.card2, in: shape)
+        .overlay(shape.strokeBorder(Theme.line2, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+        .contentShape(shape)
+    }
+}
+
+/// Show only, pin, merge or separate one app: an app's right-click menu and its entry in More.
+private struct AppItemMenu: View {
+    @Environment(AppModel.self) private var model
+    let app: AppModel.AppSummary
+
+    var body: some View {
+        Button("Show Only This App") { model.appFilter = app.id }
+        PinButton(kind: .app, id: app.id, noun: "App")
+        Divider()
+        Menu("Merge Into") {
+            ForEach(model.apps.filter { $0.id != app.id }) { other in
+                Button(other.name) { model.mergeApp(app.id, into: other.id) }
+            }
+        }
+        if !app.entry.merged.isEmpty {
+            Button("Separate Merged Apps") { model.separateMergedApps(from: app.id) }
+        }
+    }
+}
+
+private struct AppChip: View {
+    @Environment(AppModel.self) private var model
+    let app: AppModel.AppSummary
+
+    var body: some View {
+        DeviceChip(title: app.name, perMinute: app.perMinute, errors: app.errors, pinned: app.isPinned,
+                   selected: model.appFilter == app.id) {
+            model.appFilter = model.appFilter == app.id ? nil : app.id
+        }
+        .contextMenu { AppItemMenu(app: app) }
+        .help([app.name, app.entry.detail, "\(app.count.formatted()) calls"].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+/// The Apps section while the device cards are open: All apps and three apps in one card, as tall as a
+/// device card.
+private struct AppsCard: View {
+    @Environment(AppModel.self) private var model
+    let shown: [AppModel.AppSummary]
+    let more: [AppModel.AppSummary]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            row(name: "All apps", count: model.appSummaries.reduce(0) { $0 + $1.count }, errors: nil, pinned: false,
+                selected: model.appFilter == nil) { model.appFilter = nil }
+            ForEach(shown) { app in
+                row(name: app.name, count: app.count, errors: app.errors, pinned: app.isPinned,
+                    selected: model.appFilter == app.id) {
+                    model.appFilter = model.appFilter == app.id ? nil : app.id
+                }
+                .contextMenu { AppItemMenu(app: app) }
+                .help([app.name, app.entry.detail].compactMap { $0 }.joined(separator: " · "))
+            }
+            Spacer(minLength: 0)
+            if !more.isEmpty {
+                Menu {
+                    ForEach(more) { app in
+                        Menu {
+                            AppItemMenu(app: app)
+                        } label: {
+                            Text(MoreMenuText.label(name: app.name, pinned: app.isPinned, count: app.count, errors: app.errors))
+                        } primaryAction: {
+                            model.appFilter = app.id
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(more.count) more")
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text2)
+                    .padding(.horizontal, 6)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Pick another app. Choose an app's arrow to pin or merge it.")
+            }
+        }
+        .padding(6)
+        .frame(width: 260, height: 118, alignment: .topLeading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
+    }
+
+    private func row(name: String, count: Int, errors: Int?, pinned: Bool, selected: Bool,
+                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if pinned { Image(systemName: "pin.fill").font(.system(size: 8.5)).foregroundStyle(Theme.accent) }
+                Text(name).font(.system(size: 12, weight: selected ? .semibold : .regular)).lineLimit(1)
+                Spacer(minLength: 6)
+                Text(count.formatted()).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text2)
+                if let errors {
+                    Text(String(errors))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(errors > 0 ? Theme.bad : Theme.text3)
+                        .frame(minWidth: 18, alignment: .trailing)
+                        .help("\(errors) failed")
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 21)
+            .background(selected ? Theme.selection : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A chip in the Devices or Apps section: name, a 15-minute sparkline and the number of failed calls.
+private struct DeviceChip: View {
+    let title: String
+    let perMinute: [Int]?
+    let errors: Int?
+    let pinned: Bool
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent) }
+                Text(title).lineLimit(1)
+                if let perMinute { Sparkline(values: perMinute).frame(width: 44, height: 12) }
+                if let errors {
+                    Text(String(errors))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(errors > 0 ? Theme.bad : Theme.text2)
+                        .help("\(errors) failed")
+                }
+            }
+            .font(.system(size: 12))
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .foregroundStyle(Theme.text)
+            .background(Theme.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The frame shared by the device cards: 228 × 118, white, with a thin border that darkens when picked.
+private struct DeviceCardFrame: ViewModifier {
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(width: 228, height: 118, alignment: .topLeading)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct AllDevicesCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let devices = model.deviceSummaries.count
+        let apps = model.apps.count
+        Button {
+            model.deviceFilter = nil
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("All devices").font(.system(size: 12.5, weight: .semibold))
+                Text(devices == 1 ? "1 device" : "Every device and simulator · \(devices)")
+                    .font(.system(size: 11)).foregroundStyle(Theme.text3).lineLimit(1)
+                Sparkline(values: model.allPerMinute).frame(height: 24)
+                StatLine(count: model.records.count, errors: model.errorCount, p50: AppModel.median(model.records.compactMap(\.duration)))
+                Text("\(apps) app\(apps == 1 ? "" : "s")").font(.system(size: 11)).foregroundStyle(Theme.text3)
+            }
+            .modifier(DeviceCardFrame(selected: model.deviceFilter == nil))
+        }
+        .buttonStyle(.plain)
+        .help("Show every device's calls")
+    }
+}
+
+private struct DeviceCard: View {
+    @Environment(AppModel.self) private var model
+    let summary: AppModel.DeviceSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Text(summary.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                if summary.isPinned {
+                    Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent).help("Pinned")
+                }
+                Spacer(minLength: 22)
+            }
+            Text([summary.detail].compactMap { $0 }.first ?? " ")
+                .font(.system(size: 11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.middle)
+            if summary.isIdle {
+                Text("Idle: no calls in the last \(AppModel.sparklineMinutes) minutes")
+                    .font(.system(size: 12)).foregroundStyle(Theme.text2)
+                    .frame(maxHeight: .infinity, alignment: .center)
+            } else {
+                Sparkline(values: summary.perMinute,
+                          color: summary.errors > 0 && summary.errors * 4 > summary.count ? Theme.bad : Theme.spark)
+                    .frame(height: 24)
+                StatLine(count: summary.count, errors: summary.errors, p50: summary.p50)
+                HStack(spacing: 0) {
+                    ForEach(Array(summary.topApps.prefix(3).enumerated()), id: \.element.key) { index, app in
+                        if index > 0 { Text(" · ").foregroundStyle(Theme.text3) }
+                        Button {
+                            model.deviceFilter = summary.id
+                            model.appFilter = app.key
+                        } label: {
+                            Text("\(app.name) \(app.count)").foregroundStyle(Theme.text3)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show only \(app.name) on \(summary.name)")
+                    }
+                }
+                .font(.system(size: 11))
+                .lineLimit(1)
+            }
+        }
+        .modifier(DeviceCardFrame(selected: model.deviceFilter == summary.id))
+        .overlay(alignment: .topTrailing) {
+            Menu {
+                DeviceMenu(summary: summary)
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 13)).foregroundStyle(Theme.text2).frame(width: 22, height: 22)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(7)
+            .help("Pin, show only, merge apps, export or hide")
+        }
+        .onTapGesture { model.deviceFilter = summary.id }
+        .contextMenu { DeviceMenu(summary: summary) }
+        .help([summary.name, summary.detail].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+private struct StatLine: View {
+    let count: Int
+    let errors: Int
+    let p50: TimeInterval?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            (Text(count.formatted()).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.text) + Text(" calls"))
+            (Text(String(errors)).font(.system(size: 11, design: .monospaced)).foregroundColor(errors > 0 ? Theme.bad : Theme.text2)
+                + Text(" errors"))
+            if let p50 {
+                (Text("p50 ") + Text(Format.milliseconds(p50)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.text))
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(Theme.text2)
+        .lineLimit(1)
+    }
+}
+
+/// The ⋯ menu of a device card, also its right-click menu.
+private struct DeviceMenu: View {
+    @Environment(AppModel.self) private var model
+    let summary: AppModel.DeviceSummary
+
+    var body: some View {
+        PinButton(kind: .device, id: summary.id, noun: "Device")
+        Button("Show Only This Device") { model.deviceFilter = summary.id }
+        Divider()
+        let apps = model.apps
+        Menu("Merge Apps") {
+            ForEach(summary.topApps, id: \.key) { app in
+                Menu("Merge \(app.name) Into") {
+                    ForEach(apps.filter { $0.id != app.key }) { other in
+                        Button(other.name) { model.mergeApp(app.key, into: other.id) }
+                    }
+                }
+            }
+        }
+        .disabled(summary.topApps.isEmpty)
+        if summary.topApps.contains(where: { app in apps.first { $0.id == app.key }?.merged.isEmpty == false }) {
+            Button("Separate Merged Apps") {
+                for app in summary.topApps { model.separateMergedApps(from: app.key) }
+            }
+        }
+        Divider()
+        Button("Export This Device’s Calls…") { model.openExport(.device(summary.id)) }
+        Button("Hide This Device") { model.hideDevice(summary.id) }
+    }
+}
+
+
+// MARK: - Filter bar
+
+private struct FilterBar: View {
+    @Environment(AppModel.self) private var model
+    @FocusState private var focused: Bool
+    @State private var showsHelp = false
 
     var body: some View {
         @Bindable var model = model
-        Table(model.filteredRecords, selection: $model.selectedRecordID.deferred()) {
-            TableColumn("Status") { record in
-                StatusBadge(record: record)
-            }
-            .width(min: 50, ideal: 60, max: 80)
-            TableColumn("Method") { record in
-                Text(record.method).font(.system(.body, design: .monospaced))
-            }
-            .width(min: 50, ideal: 64, max: 90)
-            TableColumn("Host") { record in
-                HStack(spacing: 4) {
-                    if model.isPinned(.host, record.baseURL) { PinGlyph() }
-                    Text(record.host).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            .width(min: 120, ideal: 220)
-            TableColumn("Path") { record in
-                HStack(spacing: 4) {
-                    if model.isPinned(.endpoint, record.endpointKey) { PinGlyph() }
-                    if record.overrideName != nil {
-                        Image(systemName: "square.and.pencil").foregroundStyle(.orange).help("Answered by an override")
+        let problems = model.query.problems
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                Text("Filter")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Theme.text2)
+                    .padding(.horizontal, 10)
+                    .frame(maxHeight: .infinity)
+                    .background(Theme.field)
+                    .overlay(alignment: .trailing) { Rectangle().fill(Theme.line2).frame(width: 1) }
+                    .onTapGesture { focused = true }
+                HStack(spacing: 6) {
+                    TextField("status:4xx  host:api  method:POST  time>500  is:failed", text: $model.searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .focused($focused)
+                    if !problems.isEmpty {
+                        Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.warn)
+                            .help("Not understood: \(problems.joined(separator: ", "))")
                     }
-                    Text(record.displayPath).lineLimit(1).truncationMode(.middle)
-                        .fontWeight(record.graphQLOperation == nil ? .regular : .medium)
-                }
-            }
-            .width(min: 160, ideal: 380)
-            TableColumn("Time") { record in
-                Text(record.duration.map { "\(Int($0 * 1000)) ms" } ?? "")
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            .width(min: 50, ideal: 70, max: 90)
-            TableColumn("Size") { record in
-                Text(record.responseSize > 0 ? ByteCountFormatter.string(fromByteCount: Int64(record.responseSize), countStyle: .file) : "")
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            .width(min: 50, ideal: 70, max: 100)
-        }
-        .contextMenu(forSelectionType: HTTPRecord.ID.self) { ids in
-            if let id = ids.first, let record = model.records.first(where: { $0.id == id }) {
-                PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
-                PinButton(kind: .host, id: record.baseURL, noun: "Host")
-                Divider()
-                Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
-                Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
-                Button("Open in Composer") { model.openInComposer(record) }
-            }
-        }
-    }
-}
-
-/// A row of the By Host table: a host, the Pinned Endpoints group, or one call under either.
-private struct TrafficRow: Identifiable {
-    enum Kind {
-        case host(AppModel.HostGroup)
-        case pinnedGroup(count: Int)
-        case call(HTTPRecord, inPinnedGroup: Bool)
-    }
-
-    let id: String
-    let kind: Kind
-
-    static let hostPrefix = "host:"
-    static let pinnedGroupID = "pinned-endpoints"
-    /// A call listed under Pinned Endpoints also appears under its host; the prefix keeps the IDs unique.
-    static let pinnedCallPrefix = "pinned:"
-
-    static func host(_ group: AppModel.HostGroup) -> TrafficRow { TrafficRow(id: hostPrefix + group.baseURL, kind: .host(group)) }
-    static func pinnedGroup(count: Int) -> TrafficRow { TrafficRow(id: pinnedGroupID, kind: .pinnedGroup(count: count)) }
-    static func call(_ record: HTTPRecord, inPinnedGroup: Bool = false) -> TrafficRow {
-        TrafficRow(id: (inPinnedGroup ? pinnedCallPrefix : "") + record.id.uuidString, kind: .call(record, inPinnedGroup: inPinnedGroup))
-    }
-
-    var record: HTTPRecord? { if case .call(let record, _) = kind { record } else { nil } }
-    var group: AppModel.HostGroup? { if case .host(let group) = kind { group } else { nil } }
-}
-
-private struct PinGlyph: View {
-    var body: some View {
-        Image(systemName: "pin.fill").foregroundStyle(.red).imageScale(.small).help("Pinned")
-    }
-}
-
-private struct HostGroupedTable: View {
-    @Environment(AppModel.self) private var model
-    @State private var pinnedGroupExpanded = true
-
-    var body: some View {
-        let groups = model.hostGroups
-        let pinnedCalls = model.pinnedEndpointRecords
-        Table(of: TrafficRow.self, selection: selection) {
-            TableColumn("Host / Path") { row in
-                switch row.kind {
-                case .host(let group):
-                    HStack(spacing: 6) {
-                        if model.isPinned(.host, group.baseURL) { PinGlyph() }
-                        Image(systemName: "globe").foregroundStyle(.secondary)
-                        Text(group.baseURL).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                        CountCapsule(count: group.records.count)
-                    }
-                case .pinnedGroup(let count):
-                    HStack(spacing: 6) {
-                        PinGlyph()
-                        Text("Pinned Endpoints").fontWeight(.semibold)
-                        CountCapsule(count: count)
-                    }
-                case .call(let record, let inPinnedGroup):
-                    HStack(spacing: 4) {
-                        if !inPinnedGroup, model.isPinned(.endpoint, record.endpointKey) { PinGlyph() }
-                        if record.overrideName != nil {
-                            Image(systemName: "square.and.pencil").foregroundStyle(.orange).help("Answered by an override")
+                    if !model.searchText.isEmpty {
+                        Button {
+                            model.searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text3)
                         }
-                        Text(inPinnedGroup ? "\(record.host)\(record.displayPath.hasPrefix("/") ? "" : " · ")\(record.displayPath)" : record.displayPath)
-                            .lineLimit(1).truncationMode(.middle)
-                            .fontWeight(record.graphQLOperation == nil ? .regular : .medium)
+                        .buttonStyle(.plain)
+                        .help("Clear the filter")
+                    }
+                    Button {
+                        showsHelp.toggle()
+                    } label: {
+                        Text("{ }").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("What you can type in the filter")
+                    .popover(isPresented: $showsHelp, arrowEdge: .bottom) { FilterHelp() }
+                }
+                .padding(.horizontal, 10)
+                .frame(maxHeight: .infinity)
+                .background(Theme.bg)
+            }
+            .frame(height: 32)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focused ? Theme.accent : Theme.line2, lineWidth: focused ? 1.5 : 1))
+
+            Button("Reset") { model.resetFilters() }
+                .buttonStyle(.field)
+                .foregroundStyle(Theme.text2)
+                .disabled(!model.isFiltering)
+                .help("Show every call again")
+            Button("Find") { focused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .buttonStyle(.fieldProminent)
+                .help("Jump to the filter (⌘F)")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+private struct FilterHelp: View {
+    private let rows: [(String, String)] = [
+        ("feed", "Words match the URL, method, GraphQL operation, status and app"),
+        ("status:4xx  status:500  status:>=400", "By status code"),
+        ("method:POST", "By method"),
+        ("host:api  path:/feed", "By host or path"),
+        ("app:MyApp", "By app"),
+        ("is:failed  is:mocked  is:pending  is:slow  is:locked", "Failed, answered by an override, waiting, over 1 s, not decrypted"),
+        ("time>500  time<100ms  time>2s", "By duration"),
+        ("-host:analytics", "A minus leaves matches out"),
+        ("\"two words\"", "Quotes keep words together")
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Filter").font(.system(size: 13, weight: .semibold))
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                ForEach(rows, id: \.0) { row in
+                    GridRow {
+                        Text(row.0).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.accent).textSelection(.enabled)
+                        Text(row.1).font(.system(size: 11.5)).foregroundStyle(Theme.text2)
                     }
                 }
             }
-            .width(min: 220, ideal: 480)
-            TableColumn("Status") { row in
-                switch row.kind {
-                case .host(let group):
-                    if group.failureCount > 0 {
-                        Text("\(group.failureCount) failed").font(.caption).foregroundStyle(.red)
-                    } else if group.isPending {
-                        ProgressView().controlSize(.small)
+            Text("Terms combine: all of them must match.").font(.system(size: 11)).foregroundStyle(Theme.text3)
+        }
+        .padding(14)
+        .frame(width: 520)
+    }
+}
+
+
+// MARK: - Call list
+
+/// One line of the call list: a group heading, a host, or a call.
+private enum ListItem: Identifiable {
+    case heading(id: String, title: String, count: Int, expanded: Bool?)
+    case host(AppModel.HostGroup, expanded: Bool)
+    case call(HTTPRecord, id: String, indent: CGFloat, showsHost: Bool)
+
+    var id: String {
+        switch self {
+        case .heading(let id, _, _, _): id
+        case .host(let group, _): TrafficRow.hostPrefix + group.baseURL
+        case .call(_, let id, _, _): id
+        }
+    }
+}
+
+private struct CallList: View {
+    @Environment(AppModel.self) private var model
+    @State private var pinnedExpanded = true
+    @FocusState private var listFocused: Bool
+
+    var body: some View {
+        @Bindable var model = model
+        let shown = model.filteredRecords
+        let items = items(shown: shown)
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Segmented(options: AppModel.TrafficLayout.allCases.map { ($0.rawValue, $0) }, selection: $model.trafficLayout)
+                    .help("Calls in the order they happened, or grouped by base URL")
+                Chip(title: "Pinned only", isOn: $model.showPinnedOnly, help: "Show only calls to pinned hosts and endpoints")
+                Chip(title: "Hide noise", isOn: $model.hideNoise, help: "Hide analytics, ads, images, fonts and video segments")
+                Spacer(minLength: 4)
+                if model.trafficLayout == .byHost {
+                    let anyOpen = model.hostGroups.contains { model.isExpanded($0.baseURL) }
+                    Button(anyOpen ? "Collapse all" : "Expand all") {
+                        if anyOpen { model.collapseAllHosts() } else { model.expandAllHosts() }
                     }
-                case .pinnedGroup:
-                    EmptyView()
-                case .call(let record, _):
-                    StatusBadge(record: record)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.accent)
                 }
+                Text(shown.count == model.records.count ? "\(shown.count.formatted()) calls"
+                                                        : "\(shown.count.formatted()) of \(model.records.count.formatted())")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.text2)
             }
-            .width(min: 50, ideal: 70, max: 90)
-            TableColumn("Method") { row in
-                Text(row.record?.method ?? "").font(.system(.body, design: .monospaced))
-            }
-            .width(min: 50, ideal: 64, max: 90)
-            TableColumn("Time") { row in
-                Text(row.record?.duration.map { "\(Int($0 * 1000)) ms" } ?? "")
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            .width(min: 50, ideal: 70, max: 90)
-            TableColumn("Size") { row in
-                let size = row.group?.totalSize ?? row.record?.responseSize ?? 0
-                Text(size > 0 ? ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file) : "")
-                    .foregroundStyle(.secondary).monospacedDigit()
-            }
-            .width(min: 50, ideal: 80, max: 110)
-        } rows: {
-            if !pinnedCalls.isEmpty {
-                DisclosureTableRow(TrafficRow.pinnedGroup(count: pinnedCalls.count), isExpanded: $pinnedGroupExpanded) {
-                    ForEach(pinnedCalls) { TableRow(TrafficRow.call($0, inPinnedGroup: true)) }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+
+            if model.records.isEmpty {
+                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if shown.isEmpty {
+                VStack(spacing: 8) {
+                    Text("No calls match").font(.system(size: 13, weight: .semibold))
+                    Text("Change the filter, or pick All devices.").font(.system(size: 12)).foregroundStyle(Theme.text2)
+                    Button("Reset") {
+                        model.resetFilters()
+                        model.hideNoise = false
+                    }
+                    .buttonStyle(.header)
                 }
-            }
-            ForEach(groups) { group in
-                DisclosureTableRow(TrafficRow.host(group), isExpanded: expansion(for: group.baseURL)) {
-                    ForEach(group.records) { TableRow(TrafficRow.call($0)) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: ListOffsetKey.self, value: geometry.frame(in: .named("calls")).minY)
+                            }
+                            .frame(height: 0)
+                            ForEach(items) { item in
+                                row(item).id(item.id)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .coordinateSpace(name: "calls")
+                    .onPreferenceChange(ListOffsetKey.self) { offset in
+                        Task { @MainActor in
+                            if offset < -24, !model.cardsAutoCollapsed, model.showsDeviceCards { model.cardsAutoCollapsed = true }
+                            if offset > -2, model.cardsAutoCollapsed { model.cardsAutoCollapsed = false }
+                        }
+                    }
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($listFocused)
+                    .onKeyPress(.downArrow) { move(by: 1, in: items, proxy: proxy) }
+                    .onKeyPress(.upArrow) { move(by: -1, in: items, proxy: proxy) }
+                    .onKeyPress(.return) {
+                        guard let record = model.selectedRecord else { return .ignored }
+                        model.openInComposer(record)
+                        return .handled
+                    }
                 }
             }
         }
-        .contextMenu(forSelectionType: String.self) { ids in
-            if let id = ids.first { menu(for: id, groups: groups, pinnedCalls: pinnedCalls) }
+    }
+
+    private func items(shown: [HTTPRecord]) -> [ListItem] {
+        var items: [ListItem] = []
+        let pinned = model.showPinnedOnly ? [] : model.pinnedEndpointRecords
+        switch model.trafficLayout {
+        case .list:
+            if !pinned.isEmpty {
+                items.append(.heading(id: TrafficRow.pinnedGroupID, title: "Pinned endpoints", count: pinned.count, expanded: pinnedExpanded))
+                if pinnedExpanded {
+                    items += pinned.map { .call($0, id: TrafficRow.pinnedCallPrefix + $0.id.uuidString, indent: 14, showsHost: false) }
+                }
+                items.append(.heading(id: TrafficRow.allCallsID, title: "All calls", count: shown.count, expanded: nil))
+            }
+            items += shown.map { .call($0, id: $0.id.uuidString, indent: 14, showsHost: false) }
+        case .byHost:
+            if !pinned.isEmpty {
+                items.append(.heading(id: TrafficRow.pinnedGroupID, title: "Pinned endpoints", count: pinned.count, expanded: pinnedExpanded))
+                if pinnedExpanded {
+                    items += pinned.map { .call($0, id: TrafficRow.pinnedCallPrefix + $0.id.uuidString, indent: 14, showsHost: true) }
+                }
+            }
+            let groups = model.hostGroups
+            let pinnedHosts = groups.filter { model.isPinned(.host, $0.baseURL) }
+            let otherHosts = groups.filter { !model.isPinned(.host, $0.baseURL) }
+            func add(_ groups: [AppModel.HostGroup]) {
+                for group in groups {
+                    let expanded = model.isExpanded(group.baseURL)
+                    items.append(.host(group, expanded: expanded))
+                    if expanded {
+                        items += group.records.map { .call($0, id: $0.id.uuidString, indent: 32, showsHost: false) }
+                    }
+                }
+            }
+            if !pinnedHosts.isEmpty {
+                items.append(.heading(id: TrafficRow.pinnedHostsID, title: "Pinned hosts", count: pinnedHosts.count, expanded: nil))
+                add(pinnedHosts)
+            }
+            if !pinnedHosts.isEmpty || !pinned.isEmpty, !otherHosts.isEmpty {
+                items.append(.heading(id: TrafficRow.otherHostsID, title: pinnedHosts.isEmpty ? "All hosts" : "Other hosts",
+                                      count: otherHosts.count, expanded: nil))
+            }
+            add(otherHosts)
         }
+        return items
     }
 
     @ViewBuilder
-    private func menu(for id: String, groups: [AppModel.HostGroup], pinnedCalls: [HTTPRecord]) -> some View {
+    private func row(_ item: ListItem) -> some View {
+        switch item {
+        case .heading(let id, let title, let count, let expanded):
+            Button {
+                if id == TrafficRow.pinnedGroupID { pinnedExpanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    if let expanded {
+                        Text(expanded ? "▾" : "▸").foregroundStyle(Theme.text3).frame(width: 10)
+                    }
+                    if id == TrafficRow.pinnedGroupID || id == TrafficRow.pinnedHostsID {
+                        Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent)
+                    }
+                    Text(title.uppercased()).font(.system(size: 10.5, weight: .semibold)).kerning(0.6)
+                    Text(count.formatted())
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .frame(height: 16)
+                        .background(Theme.field, in: Capsule())
+                    Spacer()
+                }
+                .foregroundStyle(Theme.text2)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(Theme.card2)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        case .host(let group, let expanded):
+            HostRow(group: group, expanded: expanded) {
+                model.setExpanded(group.baseURL, !expanded)
+            }
+            .contextMenu { CallMenu(id: item.id) }
+        case .call(let record, let id, let indent, let showsHost):
+            CallRow(record: record, indent: indent, showsHost: showsHost,
+                    selected: model.selectedRecordID == record.id) {
+                listFocused = true
+                if model.selectedRecordID != record.id { model.selectedRecordID = record.id }
+            } open: {
+                model.openInComposer(record)
+            }
+            .contextMenu { CallMenu(id: id) }
+        }
+    }
+
+    private func move(by step: Int, in items: [ListItem], proxy: ScrollViewProxy) -> KeyPress.Result {
+        let calls: [(id: String, record: HTTPRecord)] = items.compactMap {
+            if case .call(let record, let id, _, _) = $0 { (id, record) } else { nil }
+        }
+        guard !calls.isEmpty else { return .ignored }
+        let current = calls.firstIndex { $0.record.id == model.selectedRecordID && !$0.id.hasPrefix(TrafficRow.pinnedCallPrefix) }
+            ?? calls.firstIndex { $0.record.id == model.selectedRecordID }
+        let next = current.map { min(max($0 + step, 0), calls.count - 1) } ?? (step > 0 ? 0 : calls.count - 1)
+        model.selectedRecordID = calls[next].record.id
+        proxy.scrollTo(calls[next].id)
+        return .handled
+    }
+}
+
+private struct ListOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// A call: time, status, method, path, flags, host and duration, on one 27-point line.
+private struct CallRow: View {
+    @Environment(AppModel.self) private var model
+    let record: HTTPRecord
+    let indent: CGFloat
+    let showsHost: Bool
+    let selected: Bool
+    let select: () -> Void
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: select) { content }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { open() })
+            .onHover { hovering = $0 }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAction(named: "Open in Composer", open)
+    }
+
+    private var content: some View {
+        HStack(spacing: 0) {
+            Text(Format.clock.string(from: record.startedAt))
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.text3)
+                .frame(width: 64, alignment: .leading)
+            RowStatus(record: record).frame(width: 36, alignment: .leading)
+            Text(record.method)
+                .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Theme.text2)
+                .lineLimit(1)
+                .frame(width: 50, alignment: .leading)
+            HStack(spacing: 4) {
+                if model.isPinned(.endpoint, record.endpointKey) {
+                    Image(systemName: "pin.fill").font(.system(size: 8.5)).foregroundStyle(Theme.accent).help("Pinned endpoint")
+                }
+                Text(showsHost ? "\(record.host)\(record.displayPath.hasPrefix("/") ? "" : " · ")\(record.displayPath)" : record.displayPath)
+                    .font(.system(size: 11.5, weight: record.graphQLOperation == nil ? .regular : .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if NoiseFilter.isNoise(record) {
+                    Text("noise").font(.system(size: 10)).foregroundStyle(Theme.text3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(record.url.absoluteString)
+            HStack(spacing: 2) {
+                if record.overrideName != nil {
+                    Image(systemName: "pencil.line").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.warn)
+                        .help("Answered by the override “\(record.overrideName ?? "")”")
+                }
+                if case .tunneled = record.state {
+                    Image(systemName: "lock").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.text2)
+                        .help("Passed through without decryption")
+                }
+            }
+            .frame(width: 22, alignment: .leading)
+            Text(Self.shortHost(record.host))
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.text2)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 4))
+                .frame(width: 70, alignment: .leading)
+                .help(record.host)
+            Text(Format.milliseconds(record.duration))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle((record.duration ?? 0) > 1 ? Theme.warn : Theme.text2)
+                .lineLimit(1)
+                .frame(width: 54, alignment: .trailing)
+        }
+        .padding(.leading, indent)
+        .padding(.trailing, 14)
+        .frame(height: 27)
+        .background(selected ? Theme.selection : hovering ? Theme.card2 : Color.clear)
+        .contentShape(Rectangle())
+    }
+
+    /// The host's first meaningful label, so the tag fits: "api" for api.example.com.
+    static func shortHost(_ host: String) -> String {
+        var labels = host.split(separator: ".").map(String.init)
+        if labels.first == "www", labels.count > 2 { labels.removeFirst() }
+        return labels.first ?? host
+    }
+}
+
+private struct RowStatus: View {
+    let record: HTTPRecord
+
+    var body: some View {
+        switch record.state {
+        case .pending:
+            ProgressView().controlSize(.mini).help("Waiting for the server")
+        case .failed:
+            Text("ERR").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.bad)
+                .help("No answer: the connection failed")
+        case .tunneled:
+            Text("—").font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.text2)
+        case .completed:
+            Text(record.statusCode.map(String.init) ?? "—")
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.tone(for: record).fg)
+        }
+    }
+}
+
+/// A host in By host: its name, how many failed, a health bar and the count. Click to open or close it.
+private struct HostRow: View {
+    @Environment(AppModel.self) private var model
+    let group: AppModel.HostGroup
+    let expanded: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 8) {
+                Text(expanded ? "▾" : "▸").foregroundStyle(Theme.text3).frame(width: 10)
+                if model.isPinned(.host, group.baseURL) {
+                    Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Theme.accent).help("Pinned host")
+                }
+                Text(group.baseURL.components(separatedBy: "://").last ?? group.baseURL)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(group.baseURL)
+                if group.isPending { ProgressView().controlSize(.mini) }
+                Spacer(minLength: 4)
+                if group.failureCount > 0 {
+                    Text("\(group.failureCount) failed").font(.system(size: 11)).foregroundStyle(Theme.bad)
+                }
+                HostHealth(group: group)
+                Text(group.records.count.formatted())
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.text3)
+                    .frame(minWidth: 40, alignment: .trailing)
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A thin bar of how a host's calls went: green, amber, red.
+private struct HostHealth: View {
+    let group: AppModel.HostGroup
+
+    var body: some View {
+        let total = max(group.records.count, 1)
+        let bad = group.records.filter { record in
+            if case .failed = record.state { return true }
+            return (record.statusCode ?? 0) >= 500
+        }.count
+        let warn = group.records.filter { (400..<500).contains($0.statusCode ?? 0) }.count
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                Rectangle().fill(Theme.ok).frame(width: geometry.size.width * CGFloat(total - bad - warn) / CGFloat(total))
+                Rectangle().fill(Theme.warn).frame(width: geometry.size.width * CGFloat(warn) / CGFloat(total))
+                Rectangle().fill(Theme.bad).frame(width: geometry.size.width * CGFloat(bad) / CGFloat(total))
+            }
+        }
+        .frame(width: 60, height: 5)
+        .background(Theme.field)
+        .clipShape(Capsule())
+        .help("\(group.records.count - bad - warn) fine, \(warn) client errors, \(bad) server errors or failures")
+    }
+}
+
+/// IDs shared by the list rows and their right-click menus.
+enum TrafficRow {
+    static let hostPrefix = "host:"
+    static let pinnedGroupID = "pinned-endpoints"
+    static let allCallsID = "all-calls"
+    static let pinnedHostsID = "pinned-hosts"
+    static let otherHostsID = "other-hosts"
+    /// A call listed under Pinned endpoints also appears in the main list; the prefix keeps the IDs unique.
+    static let pinnedCallPrefix = "pinned:"
+
+    static func recordID(from id: String) -> UUID? {
+        UUID(uuidString: id.hasPrefix(pinnedCallPrefix) ? String(id.dropFirst(pinnedCallPrefix.count)) : id)
+    }
+
+    @MainActor
+    static func record(for id: String, in model: AppModel) -> HTTPRecord? {
+        guard let uuid = recordID(from: id) else { return nil }
+        return model.records.first { $0.id == uuid }
+    }
+}
+
+/// The right-click menu of a call or a host row.
+private struct CallMenu: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+
+    var body: some View {
         if id.hasPrefix(TrafficRow.hostPrefix) {
             let baseURL = String(id.dropFirst(TrafficRow.hostPrefix.count))
             PinButton(kind: .host, id: baseURL, noun: "Host")
             Divider()
-            Button("Show Only \(baseURL)") { model.focus(onHost: baseURL) }
+            Button("Show Only This Host") { model.focus(onHost: baseURL) }
             Button("Copy Base URL") { Clipboard.copy(baseURL) }
-        } else if let record = record(for: id, groups: groups, pinnedCalls: pinnedCalls) {
-            PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
-            PinButton(kind: .host, id: record.baseURL, noun: "Host")
             Divider()
-            Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
-            Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
-                Button("Open in Composer") { model.openInComposer(record) }
+            Button("Export This Host’s Calls…") { model.openExport(.host(baseURL)) }
+        } else if let record = TrafficRow.record(for: id, in: model) {
+            RecordActions(record: record)
         }
     }
-
-    private func record(for id: String, groups: [AppModel.HostGroup], pinnedCalls: [HTTPRecord]) -> HTTPRecord? {
-        let uuid = UUID(uuidString: id.hasPrefix(TrafficRow.pinnedCallPrefix) ? String(id.dropFirst(TrafficRow.pinnedCallPrefix.count)) : id)
-        guard let uuid else { return nil }
-        return model.records.first { $0.id == uuid }
-    }
-
-    private func expansion(for baseURL: String) -> Binding<Bool> {
-        Binding(
-            get: { model.isExpanded(baseURL) },
-            set: { expanded in
-                guard model.isExpanded(baseURL) != expanded else { return }
-                Task { @MainActor in model.setExpanded(baseURL, expanded) }
-            }
-        )
-    }
-
-    /// Selecting a call shows its details; selecting a host or the pinned group opens or closes it.
-    private var selection: Binding<String?> {
-        Binding(
-            get: { model.selectedRecordID?.uuidString },
-            set: { id in
-                Task { @MainActor in
-                    guard let id else {
-                        if model.selectedRecordID != nil { model.selectedRecordID = nil }
-                        return
-                    }
-                    if id == TrafficRow.pinnedGroupID {
-                        pinnedGroupExpanded.toggle()
-                    } else if id.hasPrefix(TrafficRow.hostPrefix) {
-                        let baseURL = String(id.dropFirst(TrafficRow.hostPrefix.count))
-                        model.setExpanded(baseURL, !model.isExpanded(baseURL))
-                    } else if id.hasPrefix(TrafficRow.pinnedCallPrefix) {
-                        let parsed = UUID(uuidString: String(id.dropFirst(TrafficRow.pinnedCallPrefix.count)))
-                        if model.selectedRecordID != parsed { model.selectedRecordID = parsed }
-                    } else {
-                        let parsed = UUID(uuidString: id)
-                        if model.selectedRecordID != parsed { model.selectedRecordID = parsed }
-                    }
-                }
-            }
-        )
-    }
 }
 
-private struct CountCapsule: View {
-    let count: Int
+/// Every action on one call, for the right-click menu and the details' More menu.
+struct RecordActions: View {
+    @Environment(AppModel.self) private var model
+    let record: HTTPRecord
+
     var body: some View {
-        Text("\(count)")
-            .font(.caption.monospacedDigit())
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(.quaternary, in: Capsule())
+        Button("Open in Composer") { model.openInComposer(record) }
+        Button("Override Response") { model.createOverride(from: record) }
+            .disabled(record.state != .completed)
+        Divider()
+        PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
+        PinButton(kind: .host, id: record.baseURL, noun: "Host")
+        Divider()
+        Button("Copy URL") { Clipboard.copy(record.url.absoluteString) }
+        Button("Copy Base URL") { Clipboard.copy(record.baseURL) }
+        Button("Copy cURL") { Clipboard.copy(record.curlCommand) }
+        Divider()
+        Button("Show Only This Host") { model.focus(onHost: record.baseURL) }
+        Divider()
+        Button("Export This Call…") { model.openExport(.selected(record.id)) }
+        Button("Export This Host’s Calls…") { model.openExport(.host(record.baseURL)) }
     }
 }
 
-/// "Pin Endpoint" / "Unpin Endpoint", used in every list's right-click menu.
+/// "Pin Endpoint" / "Unpin Endpoint", used in every right-click menu.
 struct PinButton: View {
     @Environment(AppModel.self) private var model
     let kind: Pins.Kind
@@ -364,34 +1191,6 @@ struct PinButton: View {
             model.togglePin(kind, id)
         } label: {
             Label(pinned ? "Unpin \(noun)" : "Pin \(noun)", systemImage: pinned ? "pin.slash" : "pin")
-        }
-    }
-}
-
-struct StatusBadge: View {
-    let record: HTTPRecord
-
-    var body: some View {
-        switch record.state {
-        case .pending:
-            ProgressView().controlSize(.small)
-        case .failed:
-            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-        case .tunneled:
-            Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Passed through without decryption")
-        case .completed:
-            Text(record.statusCode.map(String.init) ?? "–")
-                .font(.system(.body, design: .monospaced))
-                .foregroundStyle(color)
-        }
-    }
-
-    private var color: Color {
-        switch record.statusCode ?? 0 {
-        case 200..<300: return .green
-        case 300..<400: return .blue
-        case 400..<500: return .orange
-        default: return .red
         }
     }
 }
@@ -409,3 +1208,4 @@ extension Binding where Value: Equatable & Sendable {
         )
     }
 }
+

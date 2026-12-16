@@ -39,6 +39,17 @@ final class InspectorMCPTools: MCPToolProvider, @unchecked Sendable {
                     "limit": ["type": "integer", "minimum": 1, "maximum": 500, "description": "Most calls to return (default 50, 1–500)"],
                     "after_id": ["type": "string", "description": "Only calls captured after the call with this id (an error if that call is no longer stored)"],
                 ]) { $1 })], readOnly: true),
+        MCPTool(name: "export_calls",
+                description: "Saves captured calls in a format other tools open: har (Charles, Proxyman, Chrome and Safari dev tools, HTTP Toolkit), charles (Charles JSON session, .chlsj), csv, postman (collection v2.1), curl (one curl command per call) or pigeon (Pigeon session). Takes the same filters as list_calls. Secrets (Authorization, cookies, tokens, passwords) are replaced with \"redacted\" unless redact is false. With path, writes the file there and returns its size; without, returns the file's text, cut at 200000 characters.",
+                inputSchema: ["type": "object", "required": ["format"], "properties": .object(filterProperties.merging([
+                    "format": ["type": "string", "enum": ["har", "charles", "csv", "postman", "curl", "pigeon"]],
+                    "path": ["type": "string", "description": "Absolute path of the file to write, e.g. /Users/me/Desktop/calls.har. Leave out to get the text back."],
+                    "overwrite": ["type": "boolean", "description": "Replace a file already at path (default false)"],
+                    "limit": ["type": "integer", "minimum": 1, "maximum": 5000, "description": "Only the most recent matching calls (default: all matching)"],
+                    "redact": ["type": "boolean", "description": "Hide secrets (default true)"],
+                    "include_bodies": ["type": "boolean", "description": "Include request and response bodies (default true)"],
+                    "include_mocked": ["type": "boolean", "description": "Include calls answered by overrides (default true)"],
+                ]) { $1 })], readOnly: false),
         MCPTool(name: "get_call",
                 description: "One captured call in full: request and response headers and bodies (bodies as text, cut at max_body_chars).",
                 inputSchema: ["type": "object", "required": ["id"], "properties": [
@@ -139,6 +150,8 @@ final class InspectorMCPTools: MCPToolProvider, @unchecked Sendable {
                 "total_matching": .number(Double(found.count)),
                 "calls": .array(found.prefix(limit).map { summary($0, model: model) }),
             ])
+        case "export_calls":
+            return exportCalls(arguments, model: model)
         case "get_call":
             guard let id = arguments["id"]?.string, !id.isEmpty else { return .error("id is required. Use list_calls to find one.") }
             guard let record = model.records.first(where: { $0.id.uuidString == id }) else {
@@ -258,6 +271,53 @@ final class InspectorMCPTools: MCPToolProvider, @unchecked Sendable {
             ])
         } catch {
             return .error(error.localizedDescription)
+        }
+    }
+
+    @MainActor
+    private func exportCalls(_ arguments: JSONValue, model: AppModel) -> MCPToolResult {
+        if let problem = filterProblem(arguments) { return .error(problem) }
+        guard let name = arguments["format"]?.string, let format = LogFormat(rawValue: name) else {
+            return .error("format must be one of har, charles, csv, postman, curl, pigeon.")
+        }
+        var found = model.records.filter { matches($0, arguments, model: model) }
+        if let limit = arguments["limit"]?.int { found = Array(found.suffix(max(1, limit))) }
+        let options = ExportOptions(includeBodies: arguments["include_bodies"]?.bool ?? true,
+                                    redactSecrets: arguments["redact"]?.bool ?? true,
+                                    includeMocked: arguments["include_mocked"]?.bool ?? true)
+        let included = LogExporter.exportable(found, as: format, options: options)
+        guard !included.isEmpty else {
+            return .error(found.isEmpty ? "No calls match these filters." : "None of the \(found.count) matching calls fit the \(format.title) format (calls still waiting or not decrypted are left out).")
+        }
+        var deviceNames: [UUID: String] = [:]
+        var appNames: [UUID: String] = [:]
+        for record in included {
+            deviceNames[record.id] = model.deviceLabel(for: DeviceName.group(for: record))
+            if let app = model.appLabel(for: record) { appNames[record.id] = app }
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        do {
+            let data = try LogExporter.export(included, as: format, options: options,
+                                              context: ExportContext(deviceNames: deviceNames, appNames: appNames, creatorVersion: version))
+            if let path = arguments["path"]?.string, !path.isEmpty {
+                let expanded = (path as NSString).expandingTildeInPath
+                guard expanded.hasPrefix("/") else { return .error("path must be absolute, e.g. /Users/me/Desktop/calls.\(format.fileExtension).") }
+                let url = URL(fileURLWithPath: expanded)
+                if FileManager.default.fileExists(atPath: url.path), arguments["overwrite"]?.bool != true {
+                    return .error("A file is already at \(url.path). Pass overwrite: true to replace it, or choose another path.")
+                }
+                try data.write(to: url, options: .atomic)
+                return .json(["path": .string(url.path), "format": .string(format.rawValue),
+                              "calls": .number(Double(included.count)), "bytes": .number(Double(data.count)),
+                              "secrets_hidden": .bool(options.redactSecrets)])
+            }
+            var text = String(decoding: data, as: UTF8.self)
+            let cut = text.count > 200_000
+            if cut { text = String(text.prefix(200_000)) }
+            return .json(["format": .string(format.rawValue), "calls": .number(Double(included.count)), "cut": .bool(cut),
+                          "secrets_hidden": .bool(options.redactSecrets), "content": .string(text)])
+        } catch {
+            return .error("Couldn't export: \(error.localizedDescription)")
         }
     }
 

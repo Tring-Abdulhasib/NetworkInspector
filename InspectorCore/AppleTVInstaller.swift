@@ -28,6 +28,14 @@ public enum AppleTVInstaller {
         case failed(String)
     }
 
+    public enum RemovalOutcome: Equatable, Sendable {
+        case removed
+        /// devicectl found no Pigeon profile on the TV. One that is only downloaded (sent but not yet selected
+        /// in Settings) or added by hand may not show to devicectl; remove that one in the TV's Settings.
+        case notFound
+        case failed(String)
+    }
+
     /// Physical Apple TVs paired with this Mac, awake ones first.
     public static func pairedAppleTVs() -> [PairedAppleTV] {
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("devicectl-\(UUID().uuidString).json")
@@ -80,6 +88,48 @@ public enum AppleTVInstaller {
         return result.succeeded ? .sent : .failed(explain(result.stderr + result.stdout))
     }
 
+    /// Removes Pigeon's profile (its certificate, and the Wi-Fi network with this Mac as proxy) from one TV.
+    /// Takes a few seconds; call it off the main thread.
+    public static func removeProfile(from tv: PairedAppleTV, identifier: String = ProfileBuilder.identifier,
+                                     timeout: Int = 60) -> RemovalOutcome {
+        let result = Shell.run("/usr/bin/xcrun", [
+            "devicectl", "device", "profile", "remove", "--device", tv.id, "--type", "configuration",
+            "--timeout", String(timeout), identifier,
+        ])
+        let outcome = removalOutcome(succeeded: result.succeeded, output: result.stderr + result.stdout)
+        // Removing the profile also removes its Wi-Fi network, so the TV can drop the connection before
+        // devicectl hears back and it reports a failure although the profile is gone. Ask the TV.
+        guard case .failed = outcome, let installed = configurationProfileIdentifiers(on: tv) else { return outcome }
+        return installed.contains(identifier) ? outcome : .removed
+    }
+
+    /// The identifiers of the configuration profiles installed on a TV, or nil if it can't be asked.
+    public static func configurationProfileIdentifiers(on tv: PairedAppleTV, timeout: Int = 30) -> [String]? {
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("devicectl-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let result = Shell.run("/usr/bin/xcrun", [
+            "devicectl", "device", "profile", "list", "--device", tv.id, "--type", "configuration",
+            "--timeout", String(timeout), "--quiet", "--json-output", output.path,
+        ])
+        guard result.succeeded, let data = try? Data(contentsOf: output) else { return nil }
+        return parse(profilesJSON: data)
+    }
+
+    /// Reads `devicectl device profile list --json-output`.
+    static func parse(profilesJSON data: Data) -> [String]? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let profiles = result["configurationProfiles"] as? [[String: Any]] else { return nil }
+        return profiles.compactMap { $0["identifier"] as? String ?? $0["payloadIdentifier"] as? String }
+    }
+
+    /// Reads what `devicectl device profile remove` printed.
+    static func removalOutcome(succeeded: Bool, output: String) -> RemovalOutcome {
+        if output.contains("was not found") || output.contains("error 22701") { return .notFound }
+        if succeeded && !output.contains("ERROR:") { return .removed }
+        return .failed(explain(output, action: "remove"))
+    }
+
     struct SigningError: LocalizedError {
         var reason: String
         var errorDescription: String? { "Couldn't sign the profile: \(reason)" }
@@ -108,7 +158,7 @@ public enum AppleTVInstaller {
     }
 
     /// Turns devicectl's errors into what to do about them.
-    static func explain(_ output: String) -> String {
+    static func explain(_ output: String, action: String = "install") -> String {
         if output.contains("error 4016") || output.contains("usage assertion") || output.contains("not connected")
             || output.contains("unavailable") {
             return "The TV is asleep or can't be reached. Wake it with the remote and try again."
@@ -127,7 +177,7 @@ public enum AppleTVInstaller {
             $0.replacingOccurrences(of: "ERROR: ", with: "").trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty && !$0.hasPrefix("---") }
         guard let index = lines.firstIndex(where: { $0.localizedCaseInsensitiveContains("error") || $0.hasSuffix(":") })
-        else { return "devicectl couldn't install the profile." }
+        else { return "devicectl couldn't \(action) the profile." }
         let heading = lines[index]
         guard heading.hasSuffix(":"), index + 1 < lines.count else { return Self.withoutCode(heading) }
         return heading + " " + Self.withoutCode(lines[index + 1])

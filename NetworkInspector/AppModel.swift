@@ -12,8 +12,34 @@ final class AppModel {
     static let shared = AppModel()
 
     enum TrafficLayout: String, CaseIterable {
-        case byHost = "By Host"
-        case list = "List"
+        case list = "By time"
+        case byHost = "By host"
+    }
+
+    /// The screens of the rail on the left.
+    enum Screen: String, CaseIterable, Identifiable {
+        case traffic = "Traffic"
+        case composer = "Composer"
+        case overrides = "Overrides"
+        case setup = "Setup"
+
+        var id: String { rawValue }
+
+        var systemImage: String {
+            switch self {
+            case .traffic: "arrow.left.arrow.right"
+            case .composer: "paperplane"
+            case .overrides: "square.and.pencil"
+            case .setup: "gearshape"
+            }
+        }
+    }
+
+    /// Where the call details go: under the list, or beside it.
+    /// How a call's parts are laid out: one column (stacked) or two (side by side).
+    enum DetailLayout: String {
+        case stacked
+        case sideBySide
     }
 
     /// Calls to one base URL, for the By Host layout.
@@ -32,14 +58,6 @@ final class AppModel {
         var isPending: Bool { records.contains { $0.state == .pending } }
     }
 
-    enum SidebarItem: Hashable {
-        case allTraffic
-        case device(String)
-        case app(String)
-        case composer
-        case overrides
-        case setup
-    }
 
     static let supportDirectory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -67,8 +85,28 @@ final class AppModel {
     let composer = ComposerModel(fileURL: AppModel.supportDirectory.appendingPathComponent("composer.json"))
     @ObservationIgnored private var recordIndex: [UUID: Int] = [:]
     var selectedRecordID: UUID?
-    var sidebarSelection: SidebarItem? = .allTraffic
+    var screen: Screen = .traffic
+    /// Show only one device's calls (its group, see `DeviceName`), or one app's (its key).
+    var deviceFilter: String?
+    var appFilter: String?
+    /// The traffic filter, in `TrafficQuery`'s language.
     var searchText = ""
+    /// Devices whose calls are left out unless the device is picked. Saved between launches.
+    private(set) var hiddenDevices: Set<String> { didSet { defaults.set(Array(hiddenDevices), forKey: "hiddenDevices") } }
+    var detailLayout: DetailLayout { didSet { defaults.set(detailLayout.rawValue, forKey: "detailLayout") } }
+    var showsDeviceCards: Bool { didSet { defaults.set(showsDeviceCards, forKey: "showsDeviceCards") } }
+    /// The cards shrink to chips while the call list is scrolled down, and come back at the top. Not saved.
+    var cardsAutoCollapsed = false
+    var appearance: Appearance {
+        didSet {
+            defaults.set(appearance.rawValue, forKey: "appearance")
+            appearance.apply()
+        }
+    }
+    /// The Export dialog, when open.
+    var exportRequest: ExportRequest?
+    /// The result of the last export or open, shown briefly in the Traffic header.
+    private(set) var fileMessage: FileMessage?
     var hideNoise: Bool { didSet { defaults.set(hideNoise, forKey: "hideNoise") } }
     var isRecording = true
     /// Pinned devices, apps, hosts, endpoints and rules, kept at the top of their lists. Saved between launches.
@@ -147,7 +185,11 @@ final class AppModel {
 
         port = defaults.integer(forKey: "port")
         hideNoise = defaults.bool(forKey: "hideNoise")
-        trafficLayout = TrafficLayout(rawValue: defaults.string(forKey: "trafficLayout") ?? "") ?? .byHost
+        trafficLayout = TrafficLayout(rawValue: defaults.string(forKey: "trafficLayout") ?? "") ?? .list
+        hiddenDevices = Set(defaults.stringArray(forKey: "hiddenDevices") ?? [])
+        detailLayout = DetailLayout(rawValue: defaults.string(forKey: "detailLayout") ?? "") ?? .stacked
+        showsDeviceCards = defaults.object(forKey: "showsDeviceCards") as? Bool ?? true
+        appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         pins = Pins.load(from: defaults)
         appMerges = defaults.dictionary(forKey: "appMerges") as? [String: String] ?? [:]
         autoSetupSimulators = defaults.bool(forKey: "autoSetupSimulators")
@@ -177,6 +219,7 @@ final class AppModel {
     func start() {
         // A previous run that quit unexpectedly may have left the Mac pointing at the proxy.
         try? systemProxy.disable(port: port)
+        appearance.apply()
         isMacTrusted = MacTrust.isTrusted(certificateDER: certificateAuthority.der)
         refreshNetwork()
         startProxy()
@@ -284,6 +327,35 @@ final class AppModel {
         recordIndex = Dictionary(uniqueKeysWithValues: records.enumerated().map { ($1.id, $0) })
     }
 
+    /// Adds calls read from a file, in time order with the calls already here. Calls already listed are skipped.
+    @discardableResult
+    func addImported(_ imported: [HTTPRecord]) -> Int {
+        var added = 0
+        for record in imported where recordIndex[record.id] == nil {
+            recordIndex[record.id] = records.count
+            records.append(record)
+            learnDevice(from: record)
+            attribution.add(id: record.id, device: DeviceName.group(for: record), date: record.startedAt,
+                            localApp: Self.localAppName(of: record),
+                            tunnelAgent: record.tunnelUserAgent.flatMap(AgentIdentity.parse(userAgent:)),
+                            agent: record.agentIdentity)
+            added += 1
+        }
+        records.sort { $0.startedAt < $1.startedAt }
+        if records.count > Self.maxRecords { records.removeFirst(records.count - Self.maxRecords) }
+        rebuildIndex()
+        return added
+    }
+
+    func showFileMessage(_ text: String, isError: Bool = false) {
+        let message = FileMessage(text: text, isError: isError)
+        fileMessage = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(isError ? 12 : 6))
+            if self?.fileMessage == message { self?.fileMessage = nil }
+        }
+    }
+
     func clearTraffic() {
         records.removeAll()
         recordIndex.removeAll()
@@ -296,23 +368,43 @@ final class AppModel {
         return records[index]
     }
 
+    var query: TrafficQuery { TrafficQuery(searchText) }
+
     var filteredRecords: [HTTPRecord] {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
+        let query = self.query
         return records.filter { record in
-            switch sidebarSelection {
-            case .device(let group): if DeviceName.group(for: record) != group { return false }
-            case .app(let key): if appKey(for: record) != key { return false }
-            default: break
+            let group = DeviceName.group(for: record)
+            if let deviceFilter {
+                if group != deviceFilter { return false }
+            } else if hiddenDevices.contains(group) {
+                return false
             }
+            if let appFilter, appKey(for: record) != appFilter { return false }
             if hideNoise, NoiseFilter.isNoise(record) { return false }
             if showPinnedOnly, !isPinned(record) { return false }
-            if !query.isEmpty {
-                let haystack = "\(record.method) \(record.url.absoluteString) \(record.graphQLOperation ?? "") \(record.statusCode.map(String.init) ?? "")"
-                if !haystack.localizedCaseInsensitiveContains(query) { return false }
-            }
+            if !query.isEmpty, !query.matches(record, app: appLabel(for: record)) { return false }
             return true
         }
     }
+
+    /// True when anything narrows the list, for the Reset button.
+    var isFiltering: Bool {
+        deviceFilter != nil || appFilter != nil || showPinnedOnly || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    func resetFilters() {
+        deviceFilter = nil
+        appFilter = nil
+        showPinnedOnly = false
+        searchText = ""
+    }
+
+    func hideDevice(_ group: String) {
+        hiddenDevices.insert(group)
+        if deviceFilter == group { deviceFilter = nil }
+    }
+
+    func showHiddenDevices() { hiddenDevices.removeAll() }
 
     /// The filtered calls grouped by base URL, hosts in alphabetical order (ignoring "www."), calls in
     /// the order they happened.
@@ -349,14 +441,14 @@ final class AppModel {
 
     /// Shows only this host's calls: switches to a filter on its base URL.
     func focus(onHost baseURL: String) {
-        searchText = baseURL
+        searchText = "host:" + (URL(string: baseURL)?.host ?? baseURL)
         expandedHosts.insert(baseURL)
     }
 
     /// Opens a captured call in a new Composer tab, to edit and resend it.
     func openInComposer(_ record: HTTPRecord) {
         composer.open(record)
-        sidebarSelection = .composer
+        screen = .composer
     }
 
     // MARK: - Apple TV install over Xcode's pairing
@@ -366,6 +458,12 @@ final class AppModel {
         /// The profile is on the TV, waiting to be selected in its Settings.
         case sent(Date)
         case failed(String)
+        case removing
+        case removed(Date)
+        /// devicectl found no Pigeon profile to remove.
+        case notFound
+
+        var isBusy: Bool { self == .installing || self == .removing }
     }
 
     /// Apple TVs paired with this Mac's Xcode, which can take the profile without anyone typing on them.
@@ -386,7 +484,7 @@ final class AppModel {
     }
 
     func installProfile(on tv: PairedAppleTV) {
-        guard tvInstallStatus[tv.id] != .installing,
+        guard tvInstallStatus[tv.id]?.isBusy != true,
               let profile = profileSnapshot.buildProfile(certificateDER: certificateAuthority.der) else { return }
         tvInstallStatus[tv.id] = .installing
         let certificate = certificateAuthority.certificateURL
@@ -396,6 +494,23 @@ final class AppModel {
             await MainActor.run { [weak self] in
                 switch outcome {
                 case .sent: self?.tvInstallStatus[tv.id] = .sent(Date())
+                case .failed(let reason): self?.tvInstallStatus[tv.id] = .failed(reason)
+                }
+            }
+        }
+    }
+
+    /// Removes Pigeon's profile from one TV: it stops trusting the certificate and leaves the Wi-Fi network
+    /// that used this Mac as its proxy.
+    func removeProfile(from tv: PairedAppleTV) {
+        guard tvInstallStatus[tv.id]?.isBusy != true else { return }
+        tvInstallStatus[tv.id] = .removing
+        Task.detached {
+            let outcome = AppleTVInstaller.removeProfile(from: tv)
+            await MainActor.run { [weak self] in
+                switch outcome {
+                case .removed: self?.tvInstallStatus[tv.id] = .removed(Date())
+                case .notFound: self?.tvInstallStatus[tv.id] = .notFound
                 case .failed(let reason): self?.tvInstallStatus[tv.id] = .failed(reason)
                 }
             }
@@ -457,6 +572,7 @@ final class AppModel {
 
     func deviceName(for group: String) -> String {
         if group == DeviceName.localGroup { return "This Mac" }
+        if let file = DeviceName.fileName(group) { return file }
         if group == DeviceName.simulatorSystemGroup { return "Simulator system services" }
         if let udid = DeviceName.simulatorUDID(group) { return knownSimulators[udid]?.name ?? "Simulator" }
         return deviceDescriptors[group]?.kind.rawValue ?? "Device"
@@ -464,6 +580,7 @@ final class AppModel {
 
     func deviceDetail(for group: String) -> String? {
         if group == DeviceName.localGroup { return DeviceName.macOSVersion }
+        if DeviceName.fileName(group) != nil { return "Opened from a file" }
         if group == DeviceName.simulatorSystemGroup { return nil }
         if let udid = DeviceName.simulatorUDID(group) { return knownSimulators[udid]?.runtime }
         return [deviceDescriptors[group]?.os, group].compactMap { $0 }.joined(separator: " · ")
@@ -474,8 +591,9 @@ final class AppModel {
         [deviceName(for: group), deviceDetail(for: group)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func deviceImage(for group: String) -> String {
+    func deviceImage(for group: String) -> String {
         if group == DeviceName.localGroup { return "laptopcomputer" }
+        if DeviceName.fileName(group) != nil { return "doc.text" }
         if group == DeviceName.simulatorSystemGroup { return "gearshape.2" }
         if let udid = DeviceName.simulatorUDID(group) {
             let runtime = knownSimulators[udid]?.runtime ?? ""
@@ -584,7 +702,7 @@ final class AppModel {
         return pinned + busiest
     }
 
-    private func appEntry(key: String, count: Int) -> AppEntry {
+    func appEntry(key: String, count: Int) -> AppEntry {
         let merged = appMerges.keys.filter { $0 != key && resolvedAppKey($0) == key }.sorted()
         let members = [key] + merged
         let infos = members.compactMap { attribution.apps[$0] }
@@ -603,7 +721,7 @@ final class AppModel {
     func mergeApp(_ key: String, into target: String) {
         guard key != target, resolvedAppKey(target) != key else { return }
         appMerges[key] = target
-        if case .app(let selected) = sidebarSelection, selected == key { sidebarSelection = .app(resolvedAppKey(target)) }
+        if appFilter == key { appFilter = resolvedAppKey(target) }
     }
 
     /// Undoes the user's merges into this app.
@@ -643,7 +761,7 @@ final class AppModel {
         let rule = OverrideRule.from(record)
         rules.append(rule)
         selectedRuleID = rule.id
-        sidebarSelection = .overrides
+        screen = .overrides
     }
 
     func addEmptyRule() {
@@ -828,6 +946,11 @@ enum DeviceName {
     }
 
     static func isSimulator(_ group: String) -> Bool { group.hasPrefix(simulatorPrefix) }
+
+    /// Calls opened from a HAR or Charles file are listed under the file's name.
+    static func fileName(_ group: String) -> String? {
+        group.hasPrefix("file:") ? String(group.dropFirst(5)) : nil
+    }
 
     static func simulatorUDID(_ group: String) -> String? {
         guard isSimulator(group), group != simulatorSystemGroup else { return nil }
