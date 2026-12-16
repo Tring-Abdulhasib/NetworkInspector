@@ -28,6 +28,7 @@ struct RecordDetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         CallTitle(record: record)
+                            .id(record.id)
                         CallActions(record: record)
                         if model.detailLayout == .sideBySide {
                             HStack(alignment: .top, spacing: 12) {
@@ -215,8 +216,13 @@ struct StatusPill: View {
 private struct CallTitle: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
+    @State private var summaryExpanded = false
+    @State private var summaryOverflows = false
+
+    private static let summaryLineLimit = 3
 
     var body: some View {
+        let summary = Text(sentence).font(.system(size: 12.5))
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 StatusPill(record: record)
@@ -226,12 +232,44 @@ private struct CallTitle: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                     .help(record.url.absoluteString)
+                if summaryOverflows || summaryExpanded {
+                    Button {
+                        summaryExpanded.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(summaryExpanded ? "Show less" : "Show more")
+                            Image(systemName: summaryExpanded ? "chevron.up" : "chevron.down")
+                                .imageScale(.small)
+                        }
+                        .fontWeight(.semibold)
+                    }
+                    .buttonStyle(HeaderButtonStyle(height: 24))
+                    .fixedSize()
+                    .accessibilityLabel(summaryExpanded ? "Collapse call summary" : "Expand call summary")
+                }
             }
-            Text(sentence)
-                .font(.system(size: 12.5))
+            summary
                 .foregroundStyle(Theme.text2)
+                .lineLimit(summaryExpanded ? nil : Self.summaryLineLimit)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alignment: .topLeading) {
+                    if !summaryExpanded {
+                        GeometryReader { preview in
+                            let previewHeight = preview.size.height
+                            // One more line is enough to detect overflow at the current width.
+                            summary.lineLimit(Self.summaryLineLimit + 1)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .hidden()
+                                .onGeometryChange(for: Bool.self) { geometry in
+                                    geometry.size.height > previewHeight
+                                } action: { overflows in
+                                    summaryOverflows = overflows
+                                }
+                        }
+                    }
+                }
                 .help(model.appExplanation(for: record) ?? "")
         }
     }
