@@ -14,9 +14,6 @@ struct TrafficView: View {
         VStack(spacing: 0) {
             TrafficTop()
             VStack(spacing: 0) {
-                if model.activeRuleCount > 0 {
-                    OverridesBanner(count: model.activeRuleCount)
-                }
                 FilterBar()
                 if model.records.isEmpty {
                     CallList()
@@ -179,23 +176,32 @@ private struct TrafficTop: View {
     }
 }
 
-private struct OverridesBanner: View {
+private struct OverridesWarning: View {
     @Environment(AppModel.self) private var model
     let count: Int
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn)
-            Text(count == 1 ? "1 override is on: matching calls get local data, not the real server."
-                            : "\(count) overrides are on: matching calls get local data, not the real server.")
-            Spacer()
-            Button("Show") { model.screen = .overrides }.buttonStyle(.header)
+        let shape = RoundedRectangle(cornerRadius: 6)
+        Button {
+            model.screen = .overrides
+        } label: {
+            Label {
+                Text(count == 1 ? "1 override active" : "\(count) overrides active")
+                    .foregroundStyle(Theme.text)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.warn)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(Theme.tone(status: 400).bg, in: shape)
+            .overlay(shape.strokeBorder(Theme.warn.opacity(0.25)))
+            .contentShape(shape)
         }
-        .font(.system(size: 12))
-        .padding(.horizontal, 18)
-        .padding(.vertical, 5)
-        .background(Theme.tone(status: 400).bg)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Show active overrides. Overrides affect matching calls.")
     }
 }
 
@@ -718,7 +724,13 @@ private struct FilterBar: View {
     var body: some View {
         @Bindable var model = model
         let problems = model.query.problems
+        let activeOverrides = model.activeRuleCount
         HStack(spacing: 8) {
+            
+            if activeOverrides > 0 {
+                OverridesWarning(count: activeOverrides)
+            }
+            
             HStack(spacing: 0) {
                 Button {
                     focused = true
@@ -767,6 +779,7 @@ private struct FilterBar: View {
                 .background(Theme.bg)
             }
             .frame(height: 32)
+            .frame(maxWidth: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focused ? Theme.accent : Theme.line2, lineWidth: focused ? 1.5 : 1))
 
@@ -775,6 +788,8 @@ private struct FilterBar: View {
                 .foregroundStyle(Theme.text2)
                 .disabled(!model.isFiltering)
                 .help("Show every call again")
+                .fixedSize(horizontal: true, vertical: false)
+
         }
         .pigeonGlassGroup()
         .padding(.horizontal, 18)
