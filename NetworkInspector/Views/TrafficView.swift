@@ -1158,6 +1158,9 @@ private struct CallRow: View {
                 if NoiseFilter.isNoise(record) {
                     Text("noise").font(.system(size: 10)).foregroundStyle(Theme.text3)
                 }
+                if let rule = model.overrideRule(for: record) {
+                    OverrideTag(rule: rule)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(record.url.absoluteString)
@@ -1237,6 +1240,24 @@ private struct CallRow: View {
         var labels = host.split(separator: ".").map(String.init)
         if labels.first == "www", labels.count > 2 { labels.removeFirst() }
         return labels.first ?? host
+    }
+}
+
+/// "override" on a call whose endpoint an override covers: orange when on, grey when off.
+private struct OverrideTag: View {
+    let rule: OverrideRule
+
+    var body: some View {
+        let color = rule.isEnabled ? Theme.warn : Theme.text3
+        Text(rule.isEnabled ? "override" : "override off")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.6)))
+            .fixedSize()
+            .help(rule.isEnabled ? "“\(rule.name)” is on: calls to this endpoint get local data, not the real server"
+                                 : "“\(rule.name)” is off: calls to this endpoint go to the real server")
     }
 }
 
@@ -1466,8 +1487,17 @@ struct RecordActions: View {
 
     var body: some View {
         Button("Open in Composer") { model.openInComposer(record) }
-        Button("Override Response") { model.createOverride(from: record) }
-            .disabled(record.state != .completed)
+        Divider()
+        if let rule = model.overrideRule(for: record) {
+            Button(rule.isEnabled ? "Turn Override Off" : "Turn Override On") {
+                model.setRuleEnabled(rule.id, !rule.isEnabled)
+            }
+            Button("Edit Override…") { model.editOverrideInline(for: record) }
+            Button("Edit Override in Overrides…") { model.createOverride(from: record) }
+        } else {
+            Button("Override Response…") { model.editOverrideInline(for: record) }
+                .disabled(record.state != .completed)
+        }
         Divider()
         PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
         PinButton(kind: .host, id: record.baseURL, noun: "Host")

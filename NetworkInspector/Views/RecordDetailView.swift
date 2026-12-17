@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditor
 import InspectorCore
 import SwiftUI
 
@@ -7,6 +8,10 @@ import SwiftUI
 struct RecordDetailView: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
+    /// The response being edited in place, until Override saves it or Cancel drops it. Kept non-optional:
+    /// a binding unwrapped from an optional crashes when the editor closes and sets it to nil.
+    @State private var overrideDraft = OverrideDraft(statusCode: 200, body: "")
+    @State private var isEditingOverride = false
 
     enum Part: String, CaseIterable, Identifiable {
         case response = "Response"
@@ -29,7 +34,7 @@ struct RecordDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         CallTitle(record: record)
                             .id(record.id)
-                        CallActions(record: record)
+                        CallActions(record: record, isEditing: isEditingOverride) { startEditingOverride() }
                         if model.detailLayout == .sideBySide {
                             HStack(alignment: .top, spacing: 12) {
                                 ForEach(0..<2) { column in
@@ -52,7 +57,27 @@ struct RecordDetailView: View {
                 }
                 .background(Theme.bg)
             }
+            .onChange(of: record.id) {
+                if model.inlineOverrideRequest != record.id { isEditingOverride = false }
+            }
+            .onChange(of: model.inlineOverrideRequest, initial: true) {
+                guard model.inlineOverrideRequest == record.id else { return }
+                model.inlineOverrideRequest = nil
+                startEditingOverride()
+                withAnimation(.snappy) { proxy.scrollTo(Part.response, anchor: .top) }
+            }
         }
+    }
+
+    private func startEditingOverride() {
+        if let rule = model.overrideRule(for: record) {
+            overrideDraft = OverrideDraft(ruleID: rule.id, ruleName: rule.name,
+                                          statusCode: rule.statusCode, body: rule.body)
+        } else {
+            let rule = OverrideRule.from(record)
+            overrideDraft = OverrideDraft(ruleID: nil, ruleName: nil, statusCode: rule.statusCode, body: rule.body)
+        }
+        isEditingOverride = true
     }
 
     private func parts(query: [KeyValue]) -> [Part] {
@@ -64,7 +89,12 @@ struct RecordDetailView: View {
     private func section(_ part: Part, query: [KeyValue]) -> some View {
         Group {
             switch part {
-            case .response: responseSection
+            case .response:
+                if isEditingOverride {
+                    InlineOverrideEditor(record: record, draft: $overrideDraft) { isEditingOverride = false }
+                } else {
+                    responseSection
+                }
             case .request: requestSection
             case .query:
                 Panel(title: "Query parameters", meta: "\(query.count) field\(query.count == 1 ? "" : "s")") {
@@ -365,10 +395,13 @@ private struct Fact: View {
     }
 }
 
-/// The actions under a call: Open in Composer, Override response, Copy cURL, Pin endpoint, More.
+/// The actions under a call: Open in Composer, the override switch or Override response, Copy cURL,
+/// Pin endpoint, More.
 private struct CallActions: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
+    let isEditing: Bool
+    let editOverride: () -> Void
     @State private var copied = false
 
     var body: some View {
@@ -376,10 +409,18 @@ private struct CallActions: View {
             Button("Open in Composer") { model.openInComposer(record) }
                 .buttonStyle(.actionProminent)
                 .help("Edit and resend this call")
-            Button("Override response") { model.createOverride(from: record) }
-                .buttonStyle(.action)
-                .disabled(record.state != .completed)
-                .help("Make an override filled in with this response, ready to edit")
+            if let rule = model.overrideRule(for: record) {
+                OverrideSwitch(rule: rule)
+                Button("Edit override") { editOverride() }
+                    .buttonStyle(.action)
+                    .disabled(isEditing)
+                    .help("Edit the response of “\(rule.name)” here")
+            } else {
+                Button("Override response") { editOverride() }
+                    .buttonStyle(.action)
+                    .disabled(record.state != .completed || isEditing)
+                    .help("Edit this response here, then click Override to answer matching calls with it")
+            }
             Button(copied ? "Copied" : "Copy cURL") {
                 Clipboard.copy(record.curlCommand)
                 copied = true
@@ -408,6 +449,134 @@ private struct CallActions: View {
             .fixedSize()
         }
         .pigeonGlassGroup()
+    }
+}
+
+/// The switch for the override that covers this endpoint, in the action row.
+private struct OverrideSwitch: View {
+    @Environment(AppModel.self) private var model
+    let rule: OverrideRule
+
+    var body: some View {
+        let isOn = Binding(get: { rule.isEnabled }, set: { model.setRuleEnabled(rule.id, $0) })
+        HStack(spacing: 7) {
+            Toggle("", isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            Text(rule.isEnabled ? "Override on" : "Override off")
+                .font(.system(size: 12.5))
+                .foregroundStyle(rule.isEnabled ? Theme.warn : Theme.text2)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(rule.isEnabled ? Theme.warn.opacity(0.6) : Theme.line2))
+        .contentShape(Rectangle())
+        .onTapGesture { model.setRuleEnabled(rule.id, !rule.isEnabled) }
+        .help(rule.isEnabled ? "“\(rule.name)” answers matching calls. Turn off to use the real server."
+                             : "“\(rule.name)” is off: calls go to the real server. Turn on to answer them locally.")
+    }
+}
+
+/// An edited response not yet saved as an override.
+struct OverrideDraft: Equatable {
+    /// The override being edited, or nil to make a new one from the call.
+    var ruleID: UUID?
+    var ruleName: String?
+    var statusCode: Int
+    var body: String
+}
+
+/// The Response part while it is being edited: status, body, and Override to save and turn it on.
+private struct InlineOverrideEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+    let record: HTTPRecord
+    @Binding var draft: OverrideDraft
+    let close: () -> Void
+
+    var body: some View {
+        Panel(title: draft.ruleID == nil ? "Override response" : "Edit override",
+              meta: draft.ruleName.map { "“\($0)”" } ?? "New override for this endpoint",
+              metaColor: Theme.warn) {
+            Button("Format JSON") { formatBody() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.accent)
+            Button("Open in Overrides") { model.createOverride(from: record) }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.accent)
+                .help("Edit the match, headers and delay too")
+        } content: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("Status").font(.system(size: 12))
+                    TextField("", value: $draft.statusCode, format: .number.grouping(.never))
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .frame(width: 64, height: 24)
+                        .background(Theme.bg, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line2))
+                    if !OverrideRule.statusRange.contains(draft.statusCode) {
+                        Text("Use 100–599").font(.system(size: 11.5)).foregroundStyle(Theme.bad)
+                    }
+                    Spacer()
+                    ForEach([200, 401, 404, 500], id: \.self) { code in
+                        Button(String(code)) { draft.statusCode = code }.buttonStyle(.header)
+                    }
+                }
+                bodyEditor
+                HStack(spacing: 8) {
+                    Text("Matching calls will get this response instead of the server's.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text2)
+                    Spacer()
+                    Button("Cancel", action: close)
+                        .buttonStyle(.action)
+                        .keyboardShortcut(.cancelAction)
+                    Button("Override") {
+                        model.applyOverride(for: record, ruleID: draft.ruleID,
+                                            statusCode: draft.statusCode, body: draft.body)
+                        close()
+                    }
+                    .buttonStyle(.actionProminent)
+                    .disabled(!OverrideRule.statusRange.contains(draft.statusCode))
+                    .help("Save and turn on: matching calls get this response")
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    @ViewBuilder
+    private var bodyEditor: some View {
+        if draft.body.count > CodeAppearance.highlightrCharacterLimit {
+            TextEditor(text: $draft.body)
+                .font(.system(size: 12, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .frame(minHeight: 280, maxHeight: 460)
+                .background(Theme.bg, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+        } else {
+            CodeEditor(
+                source: $draft.body,
+                language: CodeAppearance.language(contentType: record.responseContentType, body: draft.body),
+                theme: CodeAppearance.theme(for: colorScheme),
+                fontSize: .constant(12),
+                flags: [.selectable, .editable, .smartIndent]
+            )
+            .frame(minHeight: 280, maxHeight: 460)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+        }
+    }
+
+    private func formatBody() {
+        guard let data = draft.body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              let text = String(data: pretty, encoding: .utf8) else { return }
+        draft.body = text
     }
 }
 

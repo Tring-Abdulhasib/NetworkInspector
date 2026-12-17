@@ -142,6 +142,8 @@ final class AppModel {
 
     var rules: [OverrideRule] { didSet { overrideStore.rules = rules } }
     var selectedRuleID: UUID?
+    /// A call whose details should open the in-place override editor, set from a right-click menu.
+    var inlineOverrideRequest: UUID?
 
     // MARK: MCP server for AI agents
 
@@ -915,11 +917,54 @@ final class AppModel {
 
     var activeRuleCount: Int { rules.filter { $0.isEnabled && $0.hasCriteria }.count }
 
+    /// Opens this call's override in Overrides, making one from its response if the endpoint has none yet.
     func createOverride(from record: HTTPRecord) {
-        let rule = OverrideRule.from(record)
-        rules.append(rule)
-        selectedRuleID = rule.id
+        if let existing = overrideRule(for: record) {
+            selectedRuleID = existing.id
+        } else {
+            let rule = OverrideRule.from(record)
+            rules.append(rule)
+            selectedRuleID = rule.id
+        }
         screen = .overrides
+    }
+
+    /// The override that covers this call, on or off: the one that answered it, else the first whose match fits.
+    func overrideRule(for record: HTTPRecord) -> OverrideRule? {
+        if let name = record.overrideName, let rule = rules.first(where: { $0.name == name }) { return rule }
+        return rules.first { rule in
+            var candidate = rule
+            candidate.isEnabled = true
+            return candidate.matches(method: record.method, url: record.url, graphQLOperation: record.graphQLOperation)
+        }
+    }
+
+    /// Selects the call in Traffic and opens the override editor in its details.
+    func editOverrideInline(for record: HTTPRecord) {
+        screen = .traffic
+        selectedRecordID = record.id
+        inlineOverrideRequest = record.id
+    }
+
+    func setRuleEnabled(_ id: UUID, _ enabled: Bool) {
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[index].isEnabled = enabled
+    }
+
+    /// Saves an edited response for this call's endpoint and turns it on, without leaving Traffic: updates
+    /// `ruleID` if given, else adds an override made from the call.
+    func applyOverride(for record: HTTPRecord, ruleID: UUID?, statusCode: Int, body: String) {
+        if let ruleID, let index = rules.firstIndex(where: { $0.id == ruleID }) {
+            rules[index].action = .respond
+            rules[index].statusCode = statusCode
+            rules[index].body = body
+            rules[index].isEnabled = true
+        } else {
+            var rule = OverrideRule.from(record)
+            rule.statusCode = statusCode
+            rule.body = body
+            rules.append(rule)
+        }
     }
 
     func addEmptyRule() {
