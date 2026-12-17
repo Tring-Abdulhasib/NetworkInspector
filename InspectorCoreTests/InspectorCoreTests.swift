@@ -882,6 +882,67 @@ final class AppleTVInstallerTests: XCTestCase {
         XCTAssertNil(AppleTVInstaller.parse(profilesJSON: Data("{}".utf8)))
     }
 
+    func testWiFiPasswordsLiveInAPrivateFile() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = WiFiPasswordStore(directory: directory, migrateFromKeychain: false)
+        XCTAssertEqual(store.load(ssid: "Office"), "")
+        store.save("secret", ssid: "Office")
+        store.save("other", ssid: "Lab")
+        XCTAssertEqual(WiFiPasswordStore(directory: directory, migrateFromKeychain: false).load(ssid: "Office"), "secret")
+        XCTAssertEqual(store.load(ssid: "Lab"), "other")
+        store.save("", ssid: "Lab")
+        XCTAssertEqual(store.load(ssid: "Lab"), "")
+        let permissions = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)[.posixPermissions] as? Int
+        XCTAssertEqual(permissions, 0o600)
+    }
+
+    func testParsesPendingProfiles() {
+        let json = """
+        {"result": {"configurationProfiles": [{"identifier": "other.profile", "uuid": "U1"}],
+          "partialConfigurationProfiles": [{"name": "Pigeon"}]}}
+        """
+        let profiles = AppleTVInstaller.parse(profileList: Data(json.utf8))
+        XCTAssertEqual(profiles, [InstalledProfile(identifier: "other.profile", uuid: "U1", description: nil),
+                                  InstalledProfile(identifier: ProfileBuilder.identifier, uuid: nil, description: nil, isPending: true)])
+        XCTAssertEqual(AppleTVInstaller.parse(profilesJSON: Data(json.utf8)), ["other.profile"])
+    }
+
+    func testProfileStateOnTV() throws {
+        let der: [UInt8] = Array("certificate".utf8)
+        let settings = ProfileSettings(ssid: "Office", password: "secret", proxyHost: "192.168.1.42", proxyPort: 9090)
+        let expected = try XCTUnwrap(ProfileBuilder.summary(of: ProfileBuilder.build(certificateDER: der, settings: settings)))
+        XCTAssertEqual(expected.identifier, ProfileBuilder.identifier)
+
+        let moved = ProfileSettings(ssid: "Office", password: "secret", proxyHost: "192.168.1.50", proxyPort: 9090)
+        let old = try XCTUnwrap(ProfileBuilder.summary(of: ProfileBuilder.build(certificateDER: der, settings: moved)))
+        XCTAssertEqual(old.uuid, expected.uuid, "The UUID comes from the certificate only")
+        let otherMac = try XCTUnwrap(ProfileBuilder.summary(of: ProfileBuilder.build(certificateDER: Array("other".utf8), settings: settings)))
+
+        let unrelated = InstalledProfile(identifier: "com.example.vpn", uuid: "X", description: nil)
+        XCTAssertEqual(AppleTVInstaller.state(of: [], matching: expected), .notInstalled)
+        XCTAssertEqual(AppleTVInstaller.state(of: [unrelated], matching: expected), .notInstalled)
+        XCTAssertEqual(AppleTVInstaller.state(of: [unrelated, expected], matching: expected), .current)
+        XCTAssertEqual(AppleTVInstaller.state(of: [old], matching: expected), .outdated)
+        XCTAssertEqual(AppleTVInstaller.state(of: [otherMac], matching: expected), .otherMac)
+        var pending = expected; pending.isPending = true
+        XCTAssertEqual(AppleTVInstaller.state(of: [pending], matching: expected), .waiting)
+        XCTAssertEqual(AppleTVInstaller.state(of: [old], matching: nil), .current, "Without a profile to compare, any Pigeon profile counts")
+
+        // A TV profile with Wi-Fi isn't old just because the current settings leave Wi-Fi out.
+        let certificateOnly = ProfileSettings(includeWiFi: false, proxyHost: "192.168.1.42", proxyPort: 9090)
+        let expectedNoWiFi = try XCTUnwrap(ProfileBuilder.summary(of: ProfileBuilder.build(certificateDER: der, settings: certificateOnly)))
+        XCTAssertEqual(AppleTVInstaller.state(of: [expected], matching: expectedNoWiFi), .current)
+        XCTAssertEqual(AppleTVInstaller.state(of: [old], matching: expectedNoWiFi), .outdated)
+        let otherNetwork = ProfileSettings(ssid: "Lab", password: "secret", proxyHost: "192.168.1.42", proxyPort: 9090)
+        let onLab = try XCTUnwrap(ProfileBuilder.summary(of: ProfileBuilder.build(certificateDER: der, settings: otherNetwork)))
+        XCTAssertEqual(AppleTVInstaller.state(of: [expected], matching: onLab), .outdated)
+
+        XCTAssertEqual(ProfileBuilder.describedSettings("Installs the Pigeon certificate and joins My Wi-Fi through the proxy at 192.168.1.42:9090.").proxy, "192.168.1.42:9090")
+        XCTAssertEqual(ProfileBuilder.describedSettings("Installs the Pigeon certificate and joins My Wi-Fi through the proxy at 192.168.1.42:9090.").ssid, "My Wi-Fi")
+        XCTAssertEqual(ProfileBuilder.describedSettings("Installs the Pigeon certificate. Set the Wi-Fi proxy to 10.0.0.2:9090 by hand.").proxy, "10.0.0.2:9090")
+    }
+
     func testRemovalOutcomes() {
         XCTAssertEqual(AppleTVInstaller.removalOutcome(succeeded: true, output: "Removing configuration profile:\n  Identifier: com.networkinspector.profile\n"), .removed)
         XCTAssertEqual(AppleTVInstaller.removalOutcome(succeeded: false, output: "ERROR: The configuration profile (Identifier: com.networkinspector.profile) was not found. (com.apple.dt.CoreDeviceError error 22701 (0x58AD))"), .notFound)

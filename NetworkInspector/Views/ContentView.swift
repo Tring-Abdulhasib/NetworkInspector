@@ -47,7 +47,7 @@ private struct Rail: View {
     var body: some View {
         VStack(spacing: 6) {
             // Room for the window's close, minimise and zoom buttons.
-            Color.clear.frame(height: 34)
+            Color.clear.frame(height: 40)
             navigationButtons
             Spacer()
             AppearanceButton()
@@ -103,7 +103,29 @@ private struct RailButton: View {
             VStack(spacing: 3) {
                 Image(systemName: screen.systemImage)
                     .font(.system(size: 17, weight: .regular))
-                    .frame(height: 22)
+                    .frame(width: 24, height: 22)
+                    // Both marks hang off the icon's corners, so a long count grows outward, not over it.
+                    .overlay(alignment: .topLeading) {
+                        if let badge {
+                            Text(badge)
+                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 15)
+                                .foregroundStyle(screen == .setup ? Color.white : Color(hex: 0x2B3340))
+                                .background(screen == .setup ? Color(hex: 0xC2413A) : Theme.railOn, in: Capsule())
+                                .fixedSize()
+                                .offset(x: 17, y: -6)
+                        }
+                    }
+                    .overlay(alignment: .leading) {
+                        if screen == .traffic {
+                            Circle()
+                                .fill(model.isRecording ? Color(hex: 0x7FC69A) : Theme.railText.opacity(0.5))
+                                .frame(width: 6, height: 6)
+                                .offset(x: -9)
+                                .help(model.isRecording ? "Recording" : "Paused")
+                        }
+                    }
                 Text(screen.rawValue)
                     .font(.system(size: 10, weight: selected ? .semibold : .regular))
             }

@@ -89,6 +89,7 @@ final class AppModel {
     /// Advances when a batch of live traffic adds calls to the list.
     private(set) var liveAppendRevision = 0
     /// The Composer tab's requests.
+    @ObservationIgnored private let wifiPasswords = WiFiPasswordStore(directory: AppModel.supportDirectory)
     let composer = ComposerModel(fileURL: AppModel.supportDirectory.appendingPathComponent("composer.json"))
     @ObservationIgnored private var recordIndex: [UUID: Int] = [:]
     var selectedRecordID: UUID?
@@ -216,7 +217,7 @@ final class AppModel {
         excludedHostsText = defaults.string(forKey: "excludedHosts") ?? ""
         rules = overrideStore.rules
         mcpPort = defaults.object(forKey: "mcpPort") as? Int ?? 9091
-        wifiPassword = WiFiPasswordStore.load(ssid: savedWiFi)
+        wifiPassword = wifiPasswords.load(ssid: savedWiFi)
 
         let buffer = eventBuffer
         let snapshot = profileSnapshot
@@ -279,6 +280,14 @@ final class AppModel {
     }
 
     func startProxy() {
+        // Both servers can bind the same number (one on all addresses, one on 127.0.0.1), and then this
+        // Mac's calls reach the MCP server instead of the proxy. Refuse it.
+        guard port != mcpPort || !(isMCPEnabled || defaults.bool(forKey: "mcpEnabled")) else {
+            server.stop()
+            proxyError = "The proxy and AI agents both use port \(port), so this Mac's calls can't reach the proxy. Change the port in Setup › Proxy (9090 is the default)."
+            updateProfile()
+            return
+        }
         do {
             try server.start(port: port)
             defaults.set(port, forKey: "port")
@@ -555,9 +564,6 @@ final class AppModel {
         case sent(Date)
         case failed(String)
         case removing
-        case removed(Date)
-        /// devicectl found no Pigeon profile to remove.
-        case notFound
 
         var isBusy: Bool { self == .installing || self == .removing }
     }
@@ -566,7 +572,12 @@ final class AppModel {
     private(set) var pairedTVs: [PairedAppleTV] = []
     private(set) var isLookingUpTVs = false
     private(set) var tvInstallStatus: [String: TVInstallStatus] = [:]
+    /// What each awake TV's own profile list says about Pigeon's profile. Kept while a TV sleeps, as the
+    /// last thing it said.
+    private(set) var tvProfileState: [String: TVProfileState] = [:]
+    private(set) var checkingTVs: Set<String> = []
 
+    /// Looks for paired TVs, then asks each awake one which profiles it has.
     func refreshPairedTVs() {
         guard !isLookingUpTVs else { return }
         isLookingUpTVs = true
@@ -575,6 +586,41 @@ final class AppModel {
             await MainActor.run { [weak self] in
                 self?.pairedTVs = tvs
                 self?.isLookingUpTVs = false
+                self?.checkProfiles(on: tvs)
+            }
+        }
+    }
+
+    /// Asks each awake TV for its profiles, all at once: devicectl takes a few seconds per TV.
+    func checkProfiles(on tvs: [PairedAppleTV]) {
+        // Built without noting it as served: this is only for comparing.
+        let expected = profileSnapshot.settings
+            .flatMap { try? ProfileBuilder.build(certificateDER: certificateAuthority.der, settings: $0) }
+            .flatMap(ProfileBuilder.summary)
+        for tv in tvs where tv.isReachable && !checkingTVs.contains(tv.id) && tvInstallStatus[tv.id]?.isBusy != true {
+            checkingTVs.insert(tv.id)
+            Task.detached {
+                let profiles = AppleTVInstaller.profiles(on: tv)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    checkingTVs.remove(tv.id)
+                    // If the TV couldn't be asked, keep what it said last time.
+                    guard let profiles else { return }
+                    let state = AppleTVInstaller.state(of: profiles, matching: expected)
+                    tvProfileState[tv.id] = state
+                    if state == .current, case .sent = tvInstallStatus[tv.id] { tvInstallStatus[tv.id] = nil }
+                }
+            }
+        }
+    }
+
+    /// After sending, checks the TV every few seconds until someone confirms the profile there (up to 5 minutes).
+    private func watchForConfirmation(on tv: PairedAppleTV) {
+        Task { [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, case .sent = tvInstallStatus[tv.id] else { return }
+                checkProfiles(on: [tv])
             }
         }
     }
@@ -589,7 +635,9 @@ final class AppModel {
             let outcome = AppleTVInstaller.install(profile: profile, on: tv, certificate: certificate, key: key)
             await MainActor.run { [weak self] in
                 switch outcome {
-                case .sent: self?.tvInstallStatus[tv.id] = .sent(Date())
+                case .sent:
+                    self?.tvInstallStatus[tv.id] = .sent(Date())
+                    self?.watchForConfirmation(on: tv)
                 case .failed(let reason): self?.tvInstallStatus[tv.id] = .failed(reason)
                 }
             }
@@ -604,18 +652,32 @@ final class AppModel {
         Task.detached {
             let outcome = AppleTVInstaller.removeProfile(from: tv)
             await MainActor.run { [weak self] in
+                guard let self else { return }
                 switch outcome {
-                case .removed: self?.tvInstallStatus[tv.id] = .removed(Date())
-                case .notFound: self?.tvInstallStatus[tv.id] = .notFound
-                case .failed(let reason): self?.tvInstallStatus[tv.id] = .failed(reason)
+                case .removed, .notFound:
+                    tvInstallStatus[tv.id] = nil
+                    tvProfileState[tv.id] = .notInstalled
+                case .failed(let reason):
+                    tvInstallStatus[tv.id] = .failed(reason)
+                    checkProfiles(on: [tv])
                 }
             }
         }
     }
 
-    /// Installs on every awake paired TV at once.
+    /// Awake TVs that don't have this Mac's current profile: none, an old one, or another Mac's.
+    var awakeTVsNeedingProfile: [PairedAppleTV] {
+        pairedTVs.filter { tv in
+            guard tv.isReachable, tvInstallStatus[tv.id]?.isBusy != true else { return false }
+            if case .sent = tvInstallStatus[tv.id] { return false }
+            guard let state = tvProfileState[tv.id] else { return false }
+            return state != .current && state != .waiting
+        }
+    }
+
+    /// Installs on every awake paired TV that needs the profile, at once.
     func installProfileOnAwakeTVs() {
-        for tv in pairedTVs where tv.isReachable { installProfile(on: tv) }
+        for tv in awakeTVsNeedingProfile { installProfile(on: tv) }
     }
 
     /// Saves the profile as a file, for installing with Apple Configurator when a device can't download it.
@@ -975,7 +1037,7 @@ final class AppModel {
     }
 
     private func updateProfile() {
-        WiFiPasswordStore.save(wifiPassword, ssid: wifiName)
+        wifiPasswords.save(wifiPassword, ssid: wifiName)
         profileSnapshot.settings = ProfileSettings(
             includeWiFi: includeWiFi,
             ssid: wifiName,

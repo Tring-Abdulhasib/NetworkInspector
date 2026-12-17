@@ -32,15 +32,59 @@ public enum MacTrust {
     }
 }
 
-/// The Wi-Fi password lives in the Keychain, not in preferences.
-public enum WiFiPasswordStore {
-    private static let service = "NetworkInspector.WiFiPassword"
+/// Wi-Fi passwords, one per network name, in a file only this user can read (`wifi-passwords.json` in
+/// Pigeon's Application Support folder, next to the certificate's private key).
+///
+/// Not the Keychain: Pigeon is signed ad hoc, so every build, and every version a teammate installs, looks
+/// like a different app to the Keychain, and macOS asked for the user's password at each launch to let it
+/// read its own item. The password also goes into the profile that devices download over the local network,
+/// so the Keychain protected little.
+public struct WiFiPasswordStore: Sendable {
+    public let fileURL: URL
+    private let migrateFromKeychain: Bool
+    private static let legacyService = "NetworkInspector.WiFiPassword"
 
-    public static func load(ssid: String) -> String {
+    /// With `migrateFromKeychain`, the first load reads a password an older Pigeon kept in the Keychain:
+    /// macOS asks for the user's password that one time, then never again.
+    public init(directory: URL, migrateFromKeychain: Bool = true) {
+        fileURL = directory.appendingPathComponent("wifi-passwords.json")
+        self.migrateFromKeychain = migrateFromKeychain
+    }
+
+    public func load(ssid: String) -> String {
+        guard !ssid.isEmpty else { return "" }
+        if let saved = read() { return saved[ssid] ?? "" }
+        // No file yet: this is the first launch of a Pigeon that keeps the password in a file.
+        let migrated = migrateFromKeychain ? Self.legacyKeychainPassword(ssid: ssid) : ""
+        write(migrated.isEmpty ? [:] : [ssid: migrated])
+        return migrated
+    }
+
+    public func save(_ password: String, ssid: String) {
+        guard !ssid.isEmpty else { return }
+        var saved = read() ?? [:]
+        guard saved[ssid] != (password.isEmpty ? nil : password) else { return }
+        saved[ssid] = password.isEmpty ? nil : password
+        write(saved)
+    }
+
+    private func read() -> [String: String]? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    private func write(_ passwords: [String: String]) {
+        guard let data = try? JSONEncoder().encode(passwords) else { return }
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+
+    private static func legacyKeychainPassword(ssid: String) -> String {
         var result: CFTypeRef?
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
+            kSecAttrService: legacyService,
             kSecAttrAccount: ssid,
             kSecReturnData: true,
             kSecMatchLimit: kSecMatchLimitOne
@@ -48,19 +92,5 @@ public enum WiFiPasswordStore {
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data else { return "" }
         return String(decoding: data, as: UTF8.self)
-    }
-
-    public static func save(_ password: String, ssid: String) {
-        guard !ssid.isEmpty else { return }
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: ssid
-        ]
-        SecItemDelete(query as CFDictionary)
-        guard !password.isEmpty else { return }
-        var attributes = query
-        attributes[kSecValueData] = Data(password.utf8)
-        SecItemAdd(attributes as CFDictionary, nil)
     }
 }

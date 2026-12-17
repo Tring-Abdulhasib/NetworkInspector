@@ -39,6 +39,24 @@ can open. All the features from 0.2.0 are still there.
   Simulators, iPhone & Apple TV, Apple TV install, Decryption and AI agents, each with its state. It shows one
   section at a time and remembers the last one.
 
+**Apple TV install shows each TV's real state.** Pigeon asks every awake TV which profiles it has, every 30
+seconds while the page is open, and each row shows only the buttons that fit:
+- *Not installed*: Install Profile.
+- *Installed* (this Mac's current profile): Remove.
+- *Old address* (this Mac's profile, made for another proxy address or Wi-Fi network): Update and Remove.
+- *Another Mac's profile* (Pigeon on a teammate's Mac): Replace and Remove.
+- *Waiting* (sent, not yet selected in the TV's Settings): Send Again. It turns to Installed once confirmed.
+- *Asleep*: no buttons, with what the TV last reported.
+
+The button under the list installs only on awake TVs that need the profile. Remove can also take the profile
+off a TV, checking the TV afterwards because removing its Wi-Fi network can cut devicectl's connection.
+
+**No password prompt at every launch.** Pigeon kept the Wi-Fi password in the Keychain, and because
+it's signed ad hoc, macOS treated each build and each new version as a different app and asked for your
+password to let it read the item. The password now lives in `wifi-passwords.json` in Pigeon's Application
+Support folder, readable only by your user, next to the certificate's private key. The first launch of this
+version reads the old Keychain item once (one last prompt; click Always Allow) and doesn't ask again.
+
 **Filter language.** Type in the filter bar (⌘F):
 `status:4xx`, `status:>=400`, `method:POST`, `host:api`, `path:/v1`, `app:MyApp`, `is:failed`,
 `is:mocked`, `is:pending`, `is:slow`, `time>500`, `time<2s`. Put `-` in front of a term to exclude it, and

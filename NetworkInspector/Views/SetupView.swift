@@ -286,20 +286,28 @@ private struct StepsRow: View {
 private struct ProxySection: View {
     @Bindable var model: AppModel
     @State private var portText = ""
+    @State private var portError: String?
 
     var body: some View {
         SetupPanel(page: .proxy) {
             PanelRow(label: "Port") {
                 TextField("", text: $portText).setupField(width: 70)
                 Button("Apply") {
-                    if let port = Int(portText), (1024...65535).contains(port) {
+                    if let port = Int(portText), (1024...65535).contains(port), port != model.mcpPort {
+                        portError = nil
                         model.port = port
                         model.startProxy()
                     } else {
+                        if Int(portText) == model.mcpPort {
+                            portError = "Port \(model.mcpPort) is used by AI agents (Setup › AI agents). Pick another port, such as 9090."
+                        }
                         portText = String(model.port)
                     }
                 }
                 .buttonStyle(HeaderButtonStyle(height: 24))
+            }
+            if let portError {
+                PanelNote(portError, color: Theme.bad)
             }
             if let error = model.proxyError {
                 PanelNote(error, color: Theme.bad)
@@ -461,22 +469,20 @@ private struct AppleTVInstallSection: View {
             }
             ForEach(model.pairedTVs) { tv in
                 PanelRow(label: [tv.name, tv.osVersion.map { "tvOS \($0)" }].compactMap { $0 }.joined(separator: " · ")) {
-                    status(for: tv)
-                    Button("Install Profile") { model.installProfile(on: tv) }
-                        .buttonStyle(HeaderButtonStyle(height: 24))
-                        .disabled(model.tvInstallStatus[tv.id]?.isBusy == true)
-                        .help(tv.isReachable ? "Install or replace the profile on \(tv.name)"
-                                             : "\(tv.name) looks asleep. Wake it with the remote first; trying anyway is fine.")
-                    Button("Remove") { removing = tv }
-                        .buttonStyle(HeaderButtonStyle(height: 24))
-                        .disabled(model.tvInstallStatus[tv.id]?.isBusy == true)
-                        .help("Remove the Pigeon profile from \(tv.name)")
+                    TVRowControls(model: model, tv: tv) { removing = tv }
                 }
             }
-            PanelRow(label: "All awake TVs") {
-                Button("Install on All Awake TVs") { model.installProfileOnAwakeTVs() }
+            if !model.pairedTVs.isEmpty {
+                let needing = model.awakeTVsNeedingProfile
+                PanelRow(label: "Awake TVs without this Mac's current profile") {
+                    Button(needing.isEmpty ? "All Up to Date" : "Install on \(needing.count) TV\(needing.count == 1 ? "" : "s")") {
+                        model.installProfileOnAwakeTVs()
+                    }
                     .buttonStyle(HeaderButtonStyle(height: 24))
-                    .disabled(!model.pairedTVs.contains(where: \.isReachable))
+                    .disabled(needing.isEmpty)
+                    .help(needing.isEmpty ? "Every awake TV has this Mac's current profile, or is waiting for it to be confirmed."
+                                          : "Send the profile to " + needing.map(\.name).joined(separator: ", "))
+                }
             }
             PanelRow(label: "Look for paired Apple TVs again") {
                 if model.isLookingUpTVs { ProgressView().controlSize(.small) }
@@ -490,7 +496,15 @@ private struct AppleTVInstallSection: View {
                 "On the TV, turn on Developer Mode if asked: Settings › Privacy & Security › Developer Mode.",
                 "Click Refresh above. The TV stays paired: from then on the profile is sent from here.",
             ])
-            PanelNote("Uses Xcode's pairing (xcrun devicectl) to send the same profile, signed, to the TV over the network. tvOS still asks for one confirmation: open Settings on the TV and select the Pigeon profile. Then turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked. Remove takes the profile off the TV with no confirmation there.")
+            PanelNote("Uses Xcode's pairing (xcrun devicectl) to send the same profile, signed, to the TV over the network. tvOS still asks for one confirmation: open Settings on the TV and select the Pigeon profile. Then turn on the certificate in Settings › General › About › Certificate Trust Settings if the TV's calls show as locked. Remove takes the profile off the TV with no confirmation there. Each awake TV is asked which profiles it has every 30 seconds while this page is open.")
+        }
+        .task {
+            // Keeps each row's state live: TVs wake and sleep, and profiles change on the TV itself.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                model.refreshPairedTVs()
+            }
         }
         .confirmationDialog(removing.map { "Remove the Pigeon profile from \($0.name)?" } ?? "",
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -499,26 +513,6 @@ private struct AppleTVInstallSection: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("The TV stops trusting Pigeon's certificate and leaves the Wi-Fi network the profile added, so its calls no longer go through this Mac. Install Profile puts it back.")
-        }
-    }
-
-    @ViewBuilder
-    private func status(for tv: PairedAppleTV) -> some View {
-        switch model.tvInstallStatus[tv.id] {
-        case .installing, .removing:
-            ProgressView().controlSize(.small)
-        case .removed(let date):
-            ValueBox(text: "Removed \(date.formatted(date: .omitted, time: .shortened))", color: Theme.ok)
-        case .notFound:
-            ValueBox(text: "No Pigeon profile found", color: Theme.text2)
-                .help("devicectl found no Pigeon profile on this TV. A profile that is only downloaded, or one added by typing its address, may not show to devicectl: remove it in Settings › General › Privacy & Security › Profiles.")
-        case .sent(let date):
-            ValueBox(text: "Sent \(date.formatted(date: .omitted, time: .shortened)): select it in Settings", color: Theme.warn)
-                .help("On the TV, open Settings and select the Pigeon profile to install it.")
-        case .failed(let reason):
-            ValueBox(text: "Failed: \(reason)", color: Theme.bad).frame(maxWidth: 240).help(reason)
-        case nil:
-            ValueBox(text: tv.isReachable ? "Awake" : "Asleep", color: Theme.text2)
         }
     }
 }
@@ -766,5 +760,109 @@ private enum QRCode {
 
         guard let image = canvas.makeImage() else { return nil }
         return NSImage(cgImage: image, size: NSSize(width: imageSide, height: imageSide))
+    }
+}
+
+/// One TV's state and the buttons that fit it, from what the TV itself reports: Install when it has no
+/// Pigeon profile, Remove when it has this Mac's current one, Update or Replace when it has an old one or
+/// another Mac's.
+private struct TVRowControls: View {
+    let model: AppModel
+    let tv: PairedAppleTV
+    let onRemove: () -> Void
+
+    var body: some View {
+        let status = model.tvInstallStatus[tv.id]
+        let state = model.tvProfileState[tv.id]
+        switch status {
+        case .installing:
+            busy("Sending…")
+        case .removing:
+            busy("Removing…")
+        default:
+            if case .failed(let reason) = status {
+                ValueBox(text: "Failed: \(reason)", color: Theme.bad).frame(maxWidth: 220).help(reason)
+            }
+            if !tv.isReachable {
+                ValueBox(text: state.map { "Asleep · \(Self.lastSeen($0))" } ?? "Asleep", color: Theme.text2)
+                    .help("\(tv.name) is asleep or off the network, so it can't be asked or sent anything. Wake it with the remote: this page checks again within 30 seconds.")
+            } else if case .sent = status, state != .current {
+                waiting
+            } else if state == .waiting {
+                waiting
+            } else if let state {
+                controls(for: state)
+            } else if model.checkingTVs.contains(tv.id) {
+                busy("Checking…")
+            } else {
+                ValueBox(text: "Couldn't check", color: Theme.text2)
+                    .help("\(tv.name) didn't say which profiles it has. Refresh to ask again.")
+                installButton("Install Profile")
+                removeButton
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func controls(for state: TVProfileState) -> some View {
+        switch state {
+        case .notInstalled:
+            ValueBox(text: "Not installed", color: Theme.text2)
+                .help("\(tv.name) has no Pigeon profile, so its calls don't come through this Mac.")
+            installButton("Install Profile")
+        case .current:
+            ValueBox(text: "Installed", color: Theme.ok)
+                .help("\(tv.name) has this Mac's current profile.")
+            removeButton
+        case .outdated:
+            ValueBox(text: "Old address", color: Theme.warn)
+                .help("\(tv.name) has this Mac's profile, made for another proxy address or Wi-Fi network. Update sends the current one, which replaces it.")
+            installButton("Update")
+            removeButton
+        case .otherMac:
+            ValueBox(text: "Another Mac's profile", color: Theme.warn)
+                .help("\(tv.name) has Pigeon's profile from another Mac: it trusts that Mac's certificate and sends its calls there. Replace sends this Mac's profile instead.")
+            installButton("Replace")
+            removeButton
+        case .waiting:
+            waiting
+        }
+    }
+
+    private var waiting: some View {
+        HStack(spacing: 8) {
+            ValueBox(text: "Waiting: select it in the TV's Settings", color: Theme.warn)
+                .help("The profile is on \(tv.name) but isn't installed until someone opens Settings on the TV and selects the Pigeon profile. This row turns to Installed once that's done.")
+            installButton("Send Again")
+        }
+    }
+
+    private func busy(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            ValueBox(text: text, color: Theme.text2)
+        }
+    }
+
+    private func installButton(_ title: String) -> some View {
+        Button(title) { model.installProfile(on: tv) }
+            .buttonStyle(HeaderButtonStyle(height: 24))
+            .help("Send this Mac's profile to \(tv.name)")
+    }
+
+    private var removeButton: some View {
+        Button("Remove", action: onRemove)
+            .buttonStyle(HeaderButtonStyle(height: 24))
+            .help("Remove the Pigeon profile from \(tv.name)")
+    }
+
+    private static func lastSeen(_ state: TVProfileState) -> String {
+        switch state {
+        case .notInstalled: "had no profile"
+        case .current: "had the profile"
+        case .outdated: "had an old profile"
+        case .otherMac: "had another Mac's profile"
+        case .waiting: "profile waiting"
+        }
     }
 }
