@@ -142,6 +142,8 @@ final class AppModel {
 
     var rules: [OverrideRule] { didSet { overrideStore.rules = rules } }
     var selectedRuleID: UUID?
+    /// A call whose details should open the in-place override editor, set from a right-click menu.
+    var inlineOverrideRequest: UUID?
 
     // MARK: MCP server for AI agents
 
@@ -935,6 +937,13 @@ final class AppModel {
             candidate.isEnabled = true
             return candidate.matches(method: record.method, url: record.url, graphQLOperation: record.graphQLOperation)
         }
+    }
+
+    /// Selects the call in Traffic and opens the override editor in its details.
+    func editOverrideInline(for record: HTTPRecord) {
+        screen = .traffic
+        selectedRecordID = record.id
+        inlineOverrideRequest = record.id
     }
 
     func setRuleEnabled(_ id: UUID, _ enabled: Bool) {

@@ -8,8 +8,10 @@ import SwiftUI
 struct RecordDetailView: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
-    /// The response being edited in place, until Override saves it or Cancel drops it.
-    @State private var overrideDraft: OverrideDraft?
+    /// The response being edited in place, until Override saves it or Cancel drops it. Kept non-optional:
+    /// a binding unwrapped from an optional crashes when the editor closes and sets it to nil.
+    @State private var overrideDraft = OverrideDraft(statusCode: 200, body: "")
+    @State private var isEditingOverride = false
 
     enum Part: String, CaseIterable, Identifiable {
         case response = "Response"
@@ -32,7 +34,7 @@ struct RecordDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         CallTitle(record: record)
                             .id(record.id)
-                        CallActions(record: record, isEditing: overrideDraft != nil) { startEditingOverride() }
+                        CallActions(record: record, isEditing: isEditingOverride) { startEditingOverride() }
                         if model.detailLayout == .sideBySide {
                             HStack(alignment: .top, spacing: 12) {
                                 ForEach(0..<2) { column in
@@ -55,7 +57,15 @@ struct RecordDetailView: View {
                 }
                 .background(Theme.bg)
             }
-            .onChange(of: record.id) { overrideDraft = nil }
+            .onChange(of: record.id) {
+                if model.inlineOverrideRequest != record.id { isEditingOverride = false }
+            }
+            .onChange(of: model.inlineOverrideRequest, initial: true) {
+                guard model.inlineOverrideRequest == record.id else { return }
+                model.inlineOverrideRequest = nil
+                startEditingOverride()
+                withAnimation(.snappy) { proxy.scrollTo(Part.response, anchor: .top) }
+            }
         }
     }
 
@@ -67,6 +77,7 @@ struct RecordDetailView: View {
             let rule = OverrideRule.from(record)
             overrideDraft = OverrideDraft(ruleID: nil, ruleName: nil, statusCode: rule.statusCode, body: rule.body)
         }
+        isEditingOverride = true
     }
 
     private func parts(query: [KeyValue]) -> [Part] {
@@ -79,8 +90,8 @@ struct RecordDetailView: View {
         Group {
             switch part {
             case .response:
-                if let draft = Binding($overrideDraft) {
-                    InlineOverrideEditor(record: record, draft: draft) { overrideDraft = nil }
+                if isEditingOverride {
+                    InlineOverrideEditor(record: record, draft: $overrideDraft) { isEditingOverride = false }
                 } else {
                     responseSection
                 }
