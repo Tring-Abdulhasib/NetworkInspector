@@ -111,8 +111,8 @@ private struct RailButton: View {
                                 .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                                 .padding(.horizontal, 4)
                                 .frame(minWidth: 16, minHeight: 15)
-                                .foregroundStyle(screen == .setup ? Color.white : Color(hex: 0x2B3340))
-                                .background(screen == .setup ? Color(hex: 0xC2413A) : Theme.railOn, in: Capsule())
+                                .foregroundStyle(screen == .setup ? Color.white : Theme.railBadgeText)
+                                .background(screen == .setup ? Theme.railAlertBadge : Theme.railOn, in: Capsule())
                                 .fixedSize()
                                 .offset(x: 17, y: -6)
                         }
@@ -120,7 +120,7 @@ private struct RailButton: View {
                     .overlay(alignment: .leading) {
                         if screen == .traffic {
                             Circle()
-                                .fill(model.isRecording ? Color(hex: 0x7FC69A) : Theme.railText.opacity(0.5))
+                                .fill(model.isRecording ? Theme.railSuccess : Theme.railText.opacity(0.5))
                                 .frame(width: 6, height: 6)
                                 .offset(x: -9)
                                 .help(model.isRecording ? "Recording" : "Paused")
@@ -131,26 +131,6 @@ private struct RailButton: View {
             }
             .frame(width: 58, height: 50)
             .foregroundStyle(selected ? Theme.railOn : Theme.railText)
-            .overlay(alignment: .topTrailing) {
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 16, minHeight: 15)
-                        .foregroundStyle(screen == .setup ? Color.white : Theme.railBadgeText)
-                        .background(screen == .setup ? Theme.railAlertBadge : Theme.railOn, in: Capsule())
-                        .offset(x: -2, y: 2)
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if screen == .traffic {
-                    Circle()
-                        .fill(model.isRecording ? Theme.railSuccess : Theme.railText.opacity(0.5))
-                        .frame(width: 6, height: 6)
-                        .offset(x: 7, y: 7)
-                        .help(model.isRecording ? "Recording" : "Paused")
-                }
-            }
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
