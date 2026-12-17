@@ -15,6 +15,8 @@
 		1E453379428C2F8C9C597E04 /* BodyFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = A882701F947815BB85819D14 /* BodyFormats.swift */; };
 		20BF9673DE99F04AE76D1D6C /* TrafficView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 987F85DF447983DC7A5F26BD /* TrafficView.swift */; };
 		21C4F0CF3EB74028806C290F /* TrafficPathTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8258E582283B4C06B0D0CB09 /* TrafficPathTree.swift */; };
+		72BEAE1139758620B64311A1 /* TrafficDetailLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72BEAE1139758620B64311A2 /* TrafficDetailLayout.swift */; };
+		72BEAE1139758620B64311A3 /* DetailLayoutEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72BEAE1139758620B64311A4 /* DetailLayoutEditor.swift */; };
 		7871F036384B5A99CF292ED2 /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 602CE7CB40B8793D2D598FA3 /* ExportSheet.swift */; };
 		22AD405962120687305D305D /* NIOHTTP1 in Frameworks */ = {isa = PBXBuildFile; productRef = 9EA8D4C6A628B89CC2265240 /* NIOHTTP1 */; };
 		2347D7988F701F2E82D26C2A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9FFA415E7B22176719AB7055 /* Assets.xcassets */; };
@@ -122,6 +124,8 @@
 		602CE7CB40B8793D2D598FA3 /* ExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSheet.swift; sourceTree = "<group>"; };
 		9FFA415E7B22176719AB7055 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		8258E582283B4C06B0D0CB09 /* TrafficPathTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficPathTree.swift; sourceTree = "<group>"; };
+		72BEAE1139758620B64311A2 /* TrafficDetailLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrafficDetailLayout.swift; sourceTree = "<group>"; };
+		72BEAE1139758620B64311A4 /* DetailLayoutEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailLayoutEditor.swift; sourceTree = "<group>"; };
 		A882701F947815BB85819D14 /* BodyFormats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BodyFormats.swift; sourceTree = "<group>"; };
 		B5D8006125C6C0CAC2B32E13 /* RecordDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordDetailView.swift; sourceTree = "<group>"; };
 		B721C49ED098B6A4E4925B04 /* InspectorCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorCoreTests.swift; sourceTree = "<group>"; };
@@ -218,6 +222,7 @@
 				BAF9BD678D4EE14596DD1993 /* OverridesView.swift */,
 				EAF56EBF7C38230CA26E3FE3 /* ComposerView.swift */,
 				B5D8006125C6C0CAC2B32E13 /* RecordDetailView.swift */,
+				72BEAE1139758620B64311A4 /* DetailLayoutEditor.swift */,
 				086931AF1AC7C1A3FCBA0882 /* SetupView.swift */,
 				987F85DF447983DC7A5F26BD /* TrafficView.swift */,
 				602CE7CB40B8793D2D598FA3 /* ExportSheet.swift */,
@@ -239,6 +244,7 @@
 				EFEFDB18DD1E71D45369635B /* OverrideRules.swift */,
 				888419EA84FE0ED4A9792BD4 /* Pins.swift */,
 				8258E582283B4C06B0D0CB09 /* TrafficPathTree.swift */,
+				72BEAE1139758620B64311A2 /* TrafficDetailLayout.swift */,
 				C9F6AD25D58E67C9730B91E5 /* TrafficQuery.swift */,
 				68BD55FFFCA71A81619F5FED /* LogImport.swift */,
 				4700FF540E974873C52A22F6 /* LogExport.swift */,
@@ -425,6 +431,7 @@
 				AA64D16519CB98F4E091EB82 /* OverrideRules.swift in Sources */,
 				61732DB186C8825445592FDA /* Pins.swift in Sources */,
 				21C4F0CF3EB74028806C290F /* TrafficPathTree.swift in Sources */,
+				72BEAE1139758620B64311A1 /* TrafficDetailLayout.swift in Sources */,
 				FA42544E6F27CF3157EE96F5 /* TrafficQuery.swift in Sources */,
 				8E3E287B30EDD13F05F58E65 /* LogImport.swift in Sources */,
 				3326E3B725D9BB893572A1DD /* LogExport.swift in Sources */,
@@ -461,6 +468,7 @@
 				37CDEC76BDA393A69F43583D /* OverridesView.swift in Sources */,
 				E16B730D997618AEBEA4DDF2 /* ComposerView.swift in Sources */,
 				565F1E019C124D88CAF76DE7 /* RecordDetailView.swift in Sources */,
+				72BEAE1139758620B64311A3 /* DetailLayoutEditor.swift in Sources */,
 				A0B91F174A569E82504BF7F9 /* SetupView.swift in Sources */,
 				20BF9673DE99F04AE76D1D6C /* TrafficView.swift in Sources */,
 				7871F036384B5A99CF292ED2 /* ExportSheet.swift in Sources */,

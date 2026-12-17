@@ -1487,16 +1487,18 @@ struct RecordActions: View {
 
     var body: some View {
         Button("Open in Composer") { model.openInComposer(record) }
-        Divider()
-        if let rule = model.overrideRule(for: record) {
-            Button(rule.isEnabled ? "Turn Override Off" : "Turn Override On") {
-                model.setRuleEnabled(rule.id, !rule.isEnabled)
+        if model.showsDetailResponse {
+            Divider()
+            if let rule = model.overrideRule(for: record) {
+                Button(rule.isEnabled ? "Turn Override Off" : "Turn Override On") {
+                    model.setRuleEnabled(rule.id, !rule.isEnabled)
+                }
+                Button("Edit Override…") { model.editOverrideInline(for: record) }
+                Button("Edit Override in Overrides…") { model.createOverride(from: record) }
+            } else {
+                Button("Override Response…") { model.editOverrideInline(for: record) }
+                    .disabled(record.state != .completed)
             }
-            Button("Edit Override…") { model.editOverrideInline(for: record) }
-            Button("Edit Override in Overrides…") { model.createOverride(from: record) }
-        } else {
-            Button("Override Response…") { model.editOverrideInline(for: record) }
-                .disabled(record.state != .completed)
         }
         Divider()
         PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")

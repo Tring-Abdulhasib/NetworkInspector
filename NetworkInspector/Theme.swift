@@ -238,6 +238,7 @@ struct Panel<Accessory: View, Content: View>: View {
     let title: String
     var meta: String?
     var metaColor: Color = Theme.text2
+    var height: CGFloat? = nil
     @ViewBuilder var accessory: () -> Accessory
     @ViewBuilder var content: () -> Content
 
@@ -254,8 +255,16 @@ struct Panel<Accessory: View, Content: View>: View {
             .frame(minHeight: 34)
             .background(Theme.card2)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
-            content()
+            if height != nil {
+                ScrollView {
+                    content()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                content()
+            }
         }
+        .frame(height: height, alignment: .top)
         .background(Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line))
@@ -263,8 +272,9 @@ struct Panel<Accessory: View, Content: View>: View {
 }
 
 extension Panel where Accessory == EmptyView {
-    init(title: String, meta: String? = nil, metaColor: Color = Theme.text2, @ViewBuilder content: @escaping () -> Content) {
-        self.init(title: title, meta: meta, metaColor: metaColor, accessory: { EmptyView() }, content: content)
+    init(title: String, meta: String? = nil, metaColor: Color = Theme.text2, height: CGFloat? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, meta: meta, metaColor: metaColor, height: height, accessory: { EmptyView() }, content: content)
     }
 }
 

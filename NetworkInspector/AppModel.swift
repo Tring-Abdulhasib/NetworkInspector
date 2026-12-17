@@ -35,11 +35,12 @@ final class AppModel {
         }
     }
 
-    /// Where the call details go: under the list, or beside it.
-    /// How a call's parts are laid out: one column (stacked) or two (side by side).
-    enum DetailLayout: String {
+    /// The built-in layouts for call details.
+    enum DetailLayout: String, CaseIterable {
         case stacked
         case sideBySide
+
+        var title: String { self == .stacked ? "Stacked" : "Side by side" }
     }
 
     /// Calls to one base URL, for the By Host layout.
@@ -109,7 +110,19 @@ final class AppModel {
     }
     /// Devices whose calls are left out unless the device is picked. Saved between launches.
     private(set) var hiddenDevices: Set<String> { didSet { defaults.set(Array(hiddenDevices), forKey: "hiddenDevices") } }
-    var detailLayout: DetailLayout { didSet { defaults.set(detailLayout.rawValue, forKey: "detailLayout") } }
+    private(set) var detailLayout: DetailLayout { didSet { defaults.set(detailLayout.rawValue, forKey: "detailLayout") } }
+    private(set) var customDetailLayouts: [TrafficDetailLayout] {
+        didSet { defaults.set(try? JSONEncoder().encode(customDetailLayouts), forKey: "customDetailLayouts") }
+    }
+    private(set) var selectedCustomDetailLayoutID: UUID? {
+        didSet { defaults.set(selectedCustomDetailLayoutID?.uuidString, forKey: "selectedCustomDetailLayoutID") }
+    }
+
+    var customDetailLayout: TrafficDetailLayout? {
+        customDetailLayouts.first { $0.id == selectedCustomDetailLayoutID }
+    }
+
+    var showsDetailResponse: Bool { customDetailLayout?.includes(.response) ?? true }
     private var showsDeviceCards: Bool { didSet { defaults.set(showsDeviceCards, forKey: "showsDeviceCards") } }
     private var expandedForDevice: String?
     private enum CardScrollState { case atTop, scrolled, expandedWhileScrolled }
@@ -137,6 +150,49 @@ final class AppModel {
     var trafficLayout: TrafficLayout { didSet { defaults.set(trafficLayout.rawValue, forKey: "trafficLayout") } }
     private var expandedTrafficBranches: Set<TrafficBranch> = []
     private var collapsedSearchBranches: Set<TrafficBranch> = []
+
+    func selectDetailLayout(_ layout: DetailLayout) {
+        detailLayout = layout
+        selectedCustomDetailLayoutID = nil
+    }
+
+    func selectCustomDetailLayout(_ id: UUID) {
+        guard customDetailLayouts.contains(where: { $0.id == id }) else { return }
+        selectedCustomDetailLayoutID = id
+    }
+
+    func newDetailLayout() -> TrafficDetailLayout {
+        let cards = customDetailLayout?.cards ?? TrafficDetailLayout.Part.allCases.enumerated().map { index, part in
+            let placement: TrafficDetailLayout.Placement
+            if detailLayout == .stacked || part == .summary {
+                placement = .full
+            } else {
+                placement = index.isMultiple(of: 2) ? .left : .right
+            }
+            return TrafficDetailLayout.Card(part, placement: placement)
+        }
+        var name = "Custom layout"
+        var suffix = 2
+        while customDetailLayouts.contains(where: { $0.name == name }) {
+            name = "Custom layout \(suffix)"
+            suffix += 1
+        }
+        return TrafficDetailLayout(name: name, cards: cards)
+    }
+
+    func saveDetailLayout(_ layout: TrafficDetailLayout) {
+        if let index = customDetailLayouts.firstIndex(where: { $0.id == layout.id }) {
+            customDetailLayouts[index] = layout
+        } else {
+            customDetailLayouts.append(layout)
+        }
+        selectedCustomDetailLayoutID = layout.id
+    }
+
+    func deleteDetailLayout(_ id: UUID) {
+        if selectedCustomDetailLayoutID == id { selectedCustomDetailLayoutID = nil }
+        customDetailLayouts.removeAll { $0.id == id }
+    }
 
     // MARK: Overrides
 
@@ -207,6 +263,9 @@ final class AppModel {
         trafficLayout = TrafficLayout(rawValue: defaults.string(forKey: "trafficLayout") ?? "") ?? .list
         hiddenDevices = Set(defaults.stringArray(forKey: "hiddenDevices") ?? [])
         detailLayout = DetailLayout(rawValue: defaults.string(forKey: "detailLayout") ?? "") ?? .stacked
+        customDetailLayouts = defaults.data(forKey: "customDetailLayouts")
+            .flatMap { try? JSONDecoder().decode([TrafficDetailLayout].self, from: $0) } ?? []
+        selectedCustomDetailLayoutID = defaults.string(forKey: "selectedCustomDetailLayoutID").flatMap(UUID.init(uuidString:))
         showsDeviceCards = defaults.object(forKey: "showsDeviceCards") as? Bool ?? true
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         pins = Pins.load(from: defaults)
@@ -941,6 +1000,7 @@ final class AppModel {
 
     /// Selects the call in Traffic and opens the override editor in its details.
     func editOverrideInline(for record: HTTPRecord) {
+        guard showsDetailResponse else { return }
         screen = .traffic
         selectedRecordID = record.id
         inlineOverrideRequest = record.id
