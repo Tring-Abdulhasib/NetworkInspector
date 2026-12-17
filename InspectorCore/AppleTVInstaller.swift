@@ -17,6 +17,35 @@ public struct PairedAppleTV: Identifiable, Hashable, Sendable {
     }
 }
 
+/// A configuration profile on a device, as `devicectl device profile list` reports it.
+public struct InstalledProfile: Equatable, Sendable {
+    public var identifier: String
+    public var uuid: String?
+    public var description: String?
+    /// Sent to the device but not yet confirmed in its Settings.
+    public var isPending: Bool
+
+    public init(identifier: String, uuid: String?, description: String?, isPending: Bool = false) {
+        self.identifier = identifier
+        self.uuid = uuid
+        self.description = description
+        self.isPending = isPending
+    }
+}
+
+/// Where Pigeon's profile stands on one TV, from the TV's own list of profiles.
+public enum TVProfileState: Equatable, Sendable {
+    case notInstalled
+    /// Sent, waiting for someone to select it in the TV's Settings.
+    case waiting
+    /// This Mac's profile, with the current proxy address and Wi-Fi network.
+    case current
+    /// This Mac's profile, but made with an older proxy address or Wi-Fi network.
+    case outdated
+    /// Pigeon's profile from another Mac: the TV trusts that Mac's certificate and uses its proxy.
+    case otherMac
+}
+
 /// Sends the configuration profile to Apple TVs over Xcode's existing pairing, with
 /// `xcrun devicectl device profile install`. No typing on the TV, no Apple Configurator, no erase.
 /// devicectl only accepts a signed profile (a CMS envelope), and the TV still asks for one confirmation:
@@ -105,6 +134,12 @@ public enum AppleTVInstaller {
 
     /// The identifiers of the configuration profiles installed on a TV, or nil if it can't be asked.
     public static func configurationProfileIdentifiers(on tv: PairedAppleTV, timeout: Int = 30) -> [String]? {
+        profiles(on: tv, timeout: timeout)?.filter { !$0.isPending }.map(\.identifier)
+    }
+
+    /// The configuration profiles on a TV, installed or waiting to be confirmed, or nil if it can't be asked.
+    /// Takes a few seconds; call it off the main thread.
+    public static func profiles(on tv: PairedAppleTV, timeout: Int = 30) -> [InstalledProfile]? {
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("devicectl-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: output) }
         let result = Shell.run("/usr/bin/xcrun", [
@@ -112,15 +147,47 @@ public enum AppleTVInstaller {
             "--timeout", String(timeout), "--quiet", "--json-output", output.path,
         ])
         guard result.succeeded, let data = try? Data(contentsOf: output) else { return nil }
-        return parse(profilesJSON: data)
+        return parse(profileList: data)
     }
 
-    /// Reads `devicectl device profile list --json-output`.
+    /// The identifiers of the installed profiles in `devicectl device profile list --json-output`.
     static func parse(profilesJSON data: Data) -> [String]? {
+        parse(profileList: data)?.filter { !$0.isPending }.map(\.identifier)
+    }
+
+    /// Reads `devicectl device profile list --json-output`: installed profiles, then ones still waiting
+    /// to be confirmed on the device ("partial" profiles).
+    static func parse(profileList data: Data) -> [InstalledProfile]? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = root["result"] as? [String: Any],
-              let profiles = result["configurationProfiles"] as? [[String: Any]] else { return nil }
-        return profiles.compactMap { $0["identifier"] as? String ?? $0["payloadIdentifier"] as? String }
+              let installed = result["configurationProfiles"] as? [[String: Any]] else { return nil }
+        let pending = result["partialConfigurationProfiles"] as? [[String: Any]] ?? []
+        func profile(_ entry: [String: Any], isPending: Bool) -> InstalledProfile? {
+            guard let identifier = entry["identifier"] as? String ?? entry["payloadIdentifier"] as? String
+                    ?? (entry["name"] as? String == "Pigeon" ? ProfileBuilder.identifier : nil) else { return nil }
+            return InstalledProfile(identifier: identifier, uuid: entry["uuid"] as? String,
+                                    description: entry["profileDescription"] as? String, isPending: isPending)
+        }
+        return installed.compactMap { profile($0, isPending: false) } + pending.compactMap { profile($0, isPending: true) }
+    }
+
+    /// Compares Pigeon's profile on a TV with the one this Mac would send now (`expected`, from
+    /// `ProfileBuilder.summary`). Its UUID comes from this Mac's certificate, and its description names the
+    /// proxy address and, when it has one, the Wi-Fi network. Only a different address, or a different
+    /// network when both name one, makes it outdated: a profile with Wi-Fi is not old because the current
+    /// settings leave Wi-Fi out. Without `expected`, any Pigeon profile counts as current.
+    public static func state(of profiles: [InstalledProfile], matching expected: InstalledProfile?,
+                             identifier: String = ProfileBuilder.identifier) -> TVProfileState {
+        if let installed = profiles.first(where: { $0.identifier == identifier && !$0.isPending }) {
+            guard let expected else { return .current }
+            if installed.uuid != nil, installed.uuid?.uppercased() != expected.uuid?.uppercased() { return .otherMac }
+            let had = ProfileBuilder.describedSettings(installed.description)
+            let now = ProfileBuilder.describedSettings(expected.description)
+            if let old = had.proxy, let new = now.proxy, old != new { return .outdated }
+            if let old = had.ssid, let new = now.ssid, old != new { return .outdated }
+            return .current
+        }
+        return profiles.contains { $0.identifier == identifier && $0.isPending } ? .waiting : .notInstalled
     }
 
     /// Reads what `devicectl device profile remove` printed.

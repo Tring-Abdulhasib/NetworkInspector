@@ -36,7 +36,7 @@ The proxy listens on port 9090 on every network interface. Closing the window qu
 This replaces the manual process: making a certificate in Keychain Access, building a profile in Apple
 Configurator, and hosting it on GitHub. The app creates the certificate on first launch, and builds the
 same profile (the certificate, plus your Wi-Fi network with this Mac as its proxy). It serves the profile
-from the Mac on your local network. The Wi-Fi password stays in your Keychain and is never uploaded.
+from the Mac on your local network. The Wi-Fi password stays on your Mac, in a file only your user can read, and is never uploaded.
 
 Turning on certificate trust on the device is the one step Apple does not let any tool automate.
 

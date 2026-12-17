@@ -94,6 +94,28 @@ public enum ProfileBuilder {
         return try PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0)
     }
 
+    /// The identifier, UUID and description of a built profile, the fields a device's profile list shows.
+    public static func summary(of profile: Data) -> InstalledProfile? {
+        guard let plist = try? PropertyListSerialization.propertyList(from: profile, format: nil) as? [String: Any],
+              let identifier = plist["PayloadIdentifier"] as? String else { return nil }
+        return InstalledProfile(identifier: identifier, uuid: plist["PayloadUUID"] as? String,
+                                description: plist["PayloadDescription"] as? String)
+    }
+
+    /// The proxy address ("host:port") and Wi-Fi network named in a profile description that `build` wrote.
+    public static func describedSettings(_ description: String?) -> (proxy: String?, ssid: String?) {
+        guard let description else { return (nil, nil) }
+        // "… joins <ssid> through the proxy at <host:port>." or "… Set the Wi-Fi proxy to <host:port> by hand."
+        if let joins = description.range(of: " joins "), let through = description.range(of: " through the proxy at ", range: joins.upperBound..<description.endIndex) {
+            let proxy = description[through.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return (proxy, String(description[joins.upperBound..<through.lowerBound]))
+        }
+        if let to = description.range(of: "proxy to "), let hand = description.range(of: " by hand", range: to.upperBound..<description.endIndex) {
+            return (String(description[to.upperBound..<hand.lowerBound]), nil)
+        }
+        return (nil, nil)
+    }
+
     static func stableUUID(_ seed: [UInt8], salt: UInt8) -> String {
         var bytes = Array(SHA256.hash(data: seed + [salt]).prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x50 // version 5 style

@@ -223,11 +223,16 @@ extension ButtonStyle where Self == HeaderButtonStyle {
 extension Picker {
     func pigeonTabs() -> some View {
         Group {
+            // `.tabs` is in the macOS 27 SDK (Xcode 27); Xcode 26 builds keep the segmented style.
+            #if compiler(>=6.3)
             if #available(macOS 27, *) {
                 pickerStyle(.tabs)
             } else {
                 pickerStyle(.segmented).tint(Theme.accent)
             }
+            #else
+            pickerStyle(.segmented).tint(Theme.accent)
+            #endif
         }
         .labelsHidden()
         .controlSize(.small)
