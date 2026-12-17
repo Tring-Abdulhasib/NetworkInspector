@@ -134,7 +134,7 @@ extension View {
     }
 }
 
-/// A round-cornered on/off filter chip: outlined in ash (or ivory) when on.
+/// A capsule-shaped filter toggle with a filled selected state.
 struct Chip: View {
     let title: String
     var systemImage: String?
@@ -142,21 +142,29 @@ struct Chip: View {
     var help: String = ""
 
     var body: some View {
+        let shape = Capsule()
         Button {
             isOn.toggle()
         } label: {
-            HStack(spacing: 4) {
+            let label = HStack(spacing: 4) {
                 if let systemImage { Image(systemName: systemImage).imageScale(.small) }
                 Text(title)
             }
             .font(.system(size: 11.5, weight: .medium))
             .padding(.horizontal, 9)
             .frame(height: 22)
-            .foregroundStyle(isOn ? Theme.accent : Theme.text2)
-            .overlay(Capsule().strokeBorder(isOn ? Theme.accent : Theme.line2))
-            .pigeonGlass(in: Capsule(), fallback: isOn ? Theme.selection : .clear,
-                         tint: isOn ? Theme.accent.opacity(0.18) : nil, interactive: true)
-            .contentShape(Capsule())
+
+            Group {
+                if isOn {
+                    label.foregroundStyle(Theme.onPrimary)
+                        .background(Theme.primary, in: shape)
+                } else {
+                    label.foregroundStyle(Theme.text2)
+                        .overlay(shape.strokeBorder(Theme.line2))
+                        .pigeonGlass(in: shape, fallback: .clear, interactive: true)
+                }
+            }
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .help(help)
