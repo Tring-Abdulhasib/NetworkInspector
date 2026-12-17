@@ -1466,7 +1466,7 @@ struct RecordActions: View {
 
     var body: some View {
         Button("Open in Composer") { model.openInComposer(record) }
-        Button("Override Response") { model.createOverride(from: record) }
+        Button("Edit Override in Overrides…") { model.createOverride(from: record) }
             .disabled(record.state != .completed)
         Divider()
         PinButton(kind: .endpoint, id: record.endpointKey, noun: "Endpoint")
