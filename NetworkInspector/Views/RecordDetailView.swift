@@ -486,9 +486,18 @@ private struct HeadersBlock: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                        let expiry = header.bearerTokenExpiry
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text(header.name.lowercased()).foregroundStyle(Theme.text)
-                            Text(": ").foregroundStyle(Theme.text3)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                    Text(header.name.lowercased()).foregroundStyle(Theme.text)
+                                    Text(": ").foregroundStyle(Theme.text3)
+                                }
+                                .fixedSize(horizontal: expiry != nil, vertical: false)
+                                if let expiry {
+                                    TokenExpiryPill(expiry: expiry)
+                                }
+                            }
                             Text("\"\(header.value)\"").foregroundStyle(Theme.string).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -503,6 +512,85 @@ private struct HeadersBlock: View {
                 }
             }
         }
+    }
+}
+
+private struct TokenExpiryPill: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsDetails = false
+    let expiry: Date
+
+    private static let day = formatter("d MMM")
+    private static let time = formatter("h:mm a")
+    private static let fullDate = formatter("d MMM yyyy")
+    private static let fullTime = formatter("h:mm:ss a")
+
+    private static let duration: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.day, .hour, .minute, .second]
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remaining = expiry.timeIntervalSince(context.date)
+            let expired = remaining <= 0
+            let seconds = expired ? (-remaining).rounded(.down) : remaining.rounded(.up)
+            let duration = showsDetails ? Self.duration.string(from: seconds) : nil
+            let timing = duration.map { expired ? "\($0) ago" : "\($0) left" }
+            let shape = RoundedRectangle(cornerRadius: showsDetails ? 8 : 17)
+
+            Button {
+                showsDetails.toggle()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    if showsDetails {
+                        Text(expired ? "Expired" : "Expires")
+                            .fontWeight(.semibold)
+                        Text(Self.fullDate.string(from: expiry))
+                        Text(Self.fullTime.string(from: expiry))
+
+                        if let timing {
+                            Text(timing)
+                                .fontWeight(.semibold)
+                                .lineLimit(2)
+                                .contentTransition(.numericText(countsDown: !expired))
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: seconds)
+                        }
+                    } else {
+                        let day = Self.day.string(from: expiry)
+                        Text(expired ? "Expired: \(day)" : "Ex in: \(day)")
+                            .fontWeight(.semibold)
+                        Text(Self.time.string(from: expiry))
+                    }
+                }
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 6)
+                .padding(.vertical, showsDetails ? 7 : 4)
+                .frame(width: 90, alignment: .leading)
+                .foregroundStyle(Theme.bg)
+                .background(expired ? Theme.bad : Theme.ok, in: shape)
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(expired ? "Expired token" : "Token expiry")
+            .accessibilityValue([expiry.formatted(), timing].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityHint(showsDetails ? "Hides expiry details" : "Shows expiry details")
+        }
+        .onHover { showsDetails = $0 }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsDetails)
+    }
+
+    private static func formatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = format
+        return formatter
     }
 }
 

@@ -8,6 +8,29 @@ public struct HeaderField: Codable, Hashable, Sendable {
         self.name = name
         self.value = value
     }
+
+    /// The expiry declared in a readable JWT payload from an Authorization bearer token.
+    public var bearerTokenExpiry: Date? {
+        guard name.caseInsensitiveCompare("Authorization") == .orderedSame else { return nil }
+        let credentials = value.split(whereSeparator: \.isWhitespace)
+        guard credentials.count == 2, credentials[0].lowercased() == "bearer" else { return nil }
+
+        let segments = credentials[1].split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false)
+        guard segments.count == 3, !segments[0].isEmpty else { return nil }
+
+        var payload = segments[1]
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.utf8.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONDecoder().decode(ExpirationClaim.self, from: data),
+              claims.exp.isFinite else { return nil }
+        return Date(timeIntervalSince1970: claims.exp)
+    }
+
+    private struct ExpirationClaim: Decodable {
+        let exp: TimeInterval
+    }
 }
 
 /// One captured call, from the request arriving at the proxy to the response going back.

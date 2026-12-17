@@ -3,6 +3,31 @@ import NIOHTTP1
 import XCTest
 @testable import InspectorCore
 
+final class HeaderFieldTests: XCTestCase {
+    func testBearerTokenExpiryReadsBase64URLAndFractionalSeconds() {
+        let field = HeaderField(name: "AUTHORIZATION", value: "bEaReR  \(jwt(#"{"exp":1797602400.25,"note":"😿"}"#))")
+        XCTAssertEqual(field.bearerTokenExpiry, Date(timeIntervalSince1970: 1_797_602_400.25))
+    }
+
+    func testBearerTokenExpirySkipsUnreadableOrMissingClaims() {
+        let readable = jwt(#"{"exp":1797602400}"#)
+        XCTAssertNil(HeaderField(name: "X-Token", value: "Bearer \(readable)").bearerTokenExpiry)
+
+        for value in ["Basic \(readable)", "Bearer opaque", "Bearer a.b.c.d.e", "Bearer a.!.c",
+                      "Bearer \(jwt(#"{}"#))", "Bearer \(jwt(#"{"exp":"1797602400"}"#))"] {
+            XCTAssertNil(HeaderField(name: "Authorization", value: value).bearerTokenExpiry)
+        }
+    }
+
+    private func jwt(_ claims: String) -> String {
+        let payload = Data(claims.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "eyJhbGciOiJub25lIn0.\(payload)."
+    }
+}
+
 final class GraphQLTests: XCTestCase {
     private let endpoint = URL(string: "https://api.example.com/graphql")!
 
