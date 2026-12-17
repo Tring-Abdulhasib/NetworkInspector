@@ -1067,7 +1067,7 @@ private struct CallList: View {
     }
 
     private func animateDisclosure(_ change: () -> Void) {
-        withAnimation(reduceMotion ? nil : .snappy, change)
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28), change)
     }
 
     private func move(by step: Int, in items: [ListItem], proxy: ScrollViewProxy) -> KeyPress.Result {
