@@ -101,36 +101,57 @@ final class LocalProcessResolver: @unchecked Sendable {
         path.split(separator: "/").first { $0.hasSuffix(".app") }.map { String($0.dropLast(4)) }
     }
 
-    private static func parentPID(of pid: pid_t) -> pid_t? {
+    static func parentPID(of pid: pid_t) -> pid_t? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
         return pid_t(info.pbi_ppid)
     }
 
-    /// The process's command-line arguments (KERN_PROCARGS2: argc, executable path, then the arguments).
+    /// The process's command-line arguments.
     private static func arguments(of pid: pid_t) -> [String] {
+        procArgs(of: pid).map { parseProcArgs($0).arguments } ?? []
+    }
+
+    /// The raw KERN_PROCARGS2 bytes of a process: argc, the executable path, argv, then the environment.
+    /// Only processes of the same user can be read.
+    static func procArgs(of pid: pid_t) -> [UInt8]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return [] }
-        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
+        return Array(buffer.prefix(size))
+    }
+
+    /// Splits KERN_PROCARGS2 bytes into argv and the environment (`NAME=value` strings).
+    static func parseProcArgs(_ buffer: [UInt8]) -> (arguments: [String], environment: [String]) {
+        let size = buffer.count
+        guard size > MemoryLayout<Int32>.size else { return ([], []) }
+        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
         // Skip argc and the executable path, then the padding NULs before argv[0].
         var index = MemoryLayout<Int32>.size
         while index < size, buffer[index] != 0 { index += 1 }
         while index < size, buffer[index] == 0 { index += 1 }
-        var result: [String] = []
-        while index < size, result.count < Int(argc) {
+        func next() -> String {
             let start = index
             while index < size, buffer[index] != 0 { index += 1 }
-            result.append(String(decoding: buffer[start..<index], as: UTF8.self))
-            index += 1
+            defer { index += 1 }
+            return String(decoding: buffer[start..<index], as: UTF8.self)
         }
-        return result
+        var arguments: [String] = []
+        while index < size, arguments.count < Int(argc) { arguments.append(next()) }
+        // The environment ends at an empty string; Apple's own strings (executable_path=…) follow it.
+        var environment: [String] = []
+        while index < size {
+            let entry = next()
+            if entry.isEmpty { break }
+            environment.append(entry)
+        }
+        return (arguments, environment)
     }
 
-    private static func allPIDs() -> [pid_t] {
+    static func allPIDs() -> [pid_t] {
         let size = MemoryLayout<pid_t>.size
         let count = Int(proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)) / size
         guard count > 0 else { return [] }
@@ -139,7 +160,7 @@ final class LocalProcessResolver: @unchecked Sendable {
         return buffer.prefix(max(0, bytes / size)).filter { $0 > 0 }
     }
 
-    private static func executablePath(of pid: pid_t) -> String? {
+    static func executablePath(of pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
         return String(cString: buffer)
@@ -241,5 +262,76 @@ public struct DeviceDescriptor: Equatable, Sendable {
     /// `27.2.0` → `27.2`.
     private static func trim(_ version: String) -> String {
         version.hasSuffix(".0") && version.filter({ $0 == "." }).count == 2 ? String(version.dropLast(2)) : version
+    }
+}
+
+/// Finds apps on this Mac whose environment sends their traffic to Pigeon (`HTTPS_PROXY=http://127.0.0.1:9090`).
+///
+/// The Mac's proxy setting is read live, but environment variables are copied once, when a process starts:
+/// Claude Desktop, for one, hands each new Claude Code session the proxy that is on at that moment. Such an app
+/// keeps using Pigeon until it restarts, so once Pigeon quits it loses its network connection.
+public enum ProxyEnvironmentClients {
+    public struct App: Equatable, Sendable {
+        public let name: String
+        public let count: Int
+    }
+
+    struct Process: Equatable {
+        let pid: pid_t
+        let parent: pid_t
+        let path: String
+    }
+
+    static let proxyVariables: Set<String> = ["http_proxy", "https_proxy", "all_proxy"]
+
+    /// Apps still pointing at 127.0.0.1:`port`, one entry per app name, most processes first.
+    /// Only the outermost matching process counts, so a session's shells and tools don't each appear.
+    public static func apps(usingPort port: Int) -> [App] {
+        let me = getpid()
+        var matches: [Process] = []
+        for pid in LocalProcessResolver.allPIDs() where pid != me {
+            guard let bytes = LocalProcessResolver.procArgs(of: pid),
+                  pointsAt(port: port, environment: LocalProcessResolver.parseProcArgs(bytes).environment),
+                  let path = LocalProcessResolver.executablePath(of: pid) else { continue }
+            matches.append(Process(pid: pid, parent: LocalProcessResolver.parentPID(of: pid) ?? 0, path: path))
+        }
+        return summarize(matches)
+    }
+
+    static func summarize(_ processes: [Process]) -> [App] {
+        let pids = Set(processes.map(\.pid))
+        var counts: [String: Int] = [:]
+        for process in processes where !pids.contains(process.parent) {
+            counts[displayName(path: process.path), default: 0] += 1
+        }
+        return counts.map { App(name: $0.key, count: $0.value) }
+            .sorted { ($0.count, $1.name) > ($1.count, $0.name) }
+    }
+
+    /// `/Applications/Claude.app/Contents/Helpers/disclaimer` and the Claude Code CLI → "Claude Code session".
+    static func displayName(path: String) -> String {
+        if path.contains("/Claude/claude-code") || path.hasPrefix("/Applications/Claude.app/") { return "Claude Code session" }
+        let components = path.split(separator: "/").map(String.init)
+        if let app = components.first(where: { $0.hasSuffix(".app") }) { return String(app.dropLast(4)) }
+        return components.last ?? path
+    }
+
+    /// True if any of HTTP_PROXY, HTTPS_PROXY or ALL_PROXY (any case) is this Mac's 127.0.0.1:`port`.
+    static func pointsAt(port: Int, environment: [String]) -> Bool {
+        environment.contains { entry in
+            guard let equals = entry.firstIndex(of: "="),
+                  proxyVariables.contains(entry[..<equals].lowercased()) else { return false }
+            return isLocal(proxy: String(entry[entry.index(after: equals)...]), port: port)
+        }
+    }
+
+    /// `http://127.0.0.1:9090`, `127.0.0.1:9090/`, `localhost:9090`, `http://[::1]:9090`…
+    static func isLocal(proxy value: String, port: Int) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        let withScheme = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let components = URLComponents(string: withScheme), let host = components.host?.lowercased() else { return false }
+        let localHosts: Set<String> = ["127.0.0.1", "localhost", "::1", "[::1]"]
+        return localHosts.contains(host) && components.port == port
     }
 }

@@ -67,7 +67,10 @@ final class ConnectionRouter: ChannelInboundHandler, RemovableChannelHandler {
                   let firstByte = buffer.getInteger(at: buffer.readerIndex, as: UInt8.self) else { return }
             let isTLSHandshake = firstByte == 0x16
             let client = context.channel.remoteAddress?.ipAddress
-            if isTLSHandshake, !server.tlsHealth.shouldPassThrough(host: host, client: client) {
+            if isTLSHandshake, server.passesThroughThisMac(context.channel) {
+                startTunnel(context: context, host: host, port: port,
+                            reason: "Passed through without decryption: Capture this Mac is off. Turn it on in Setup to decrypt this Mac's calls.")
+            } else if isTLSHandshake, !server.tlsHealth.shouldPassThrough(host: host, client: client) {
                 install(context: context, mode: .decrypted(host: host, port: port))
             } else if !isTLSHandshake, Self.looksLikeHTTP(buffer) {
                 install(context: context, mode: .plainThroughTunnel(host: host, port: port))

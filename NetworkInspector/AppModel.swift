@@ -158,7 +158,8 @@ final class AppModel {
 
     var port: Int
     private(set) var proxyError: String?
-    private(set) var isCapturingMac = false
+    /// While off, the proxy passes this Mac's HTTPS through without decrypting it (see `ProxyServer.decryptsThisMac`).
+    private(set) var isCapturingMac = false { didSet { server?.decryptsThisMac = isCapturingMac } }
     private(set) var macError: String?
     private(set) var isMacTrusted = false
     var autoSetupSimulators: Bool { didSet { defaults.set(autoSetupSimulators, forKey: "autoSetupSimulators") } }
@@ -251,6 +252,12 @@ final class AppModel {
             MainActor.assumeIsolated { self?.periodicRefresh() }
         })
         periodicRefresh()
+    }
+
+    /// Apps whose environment still sends their traffic to this proxy. They lose their connection once
+    /// Pigeon quits, so quitting warns about them first.
+    func appsStillUsingProxy() -> [ProxyEnvironmentClients.App] {
+        ProxyEnvironmentClients.apps(usingPort: port)
     }
 
     /// Puts the Mac's proxy settings back. Called on quit and on Ctrl-C.

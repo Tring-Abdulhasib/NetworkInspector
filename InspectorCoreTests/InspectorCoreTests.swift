@@ -201,6 +201,51 @@ final class ParsingTests: XCTestCase {
     }
 }
 
+final class ProxyEnvironmentClientsTests: XCTestCase {
+    func testLocalProxyValues() {
+        for value in ["http://127.0.0.1:9090", "http://127.0.0.1:9090/", "127.0.0.1:9090", "localhost:9090",
+                      "https://LOCALHOST:9090", "http://[::1]:9090"] {
+            XCTAssertTrue(ProxyEnvironmentClients.isLocal(proxy: value, port: 9090), value)
+        }
+        for value in ["http://127.0.0.1:8888", "http://proxy.corp:9090", "", "127.0.0.1"] {
+            XCTAssertFalse(ProxyEnvironmentClients.isLocal(proxy: value, port: 9090), value)
+        }
+    }
+
+    func testOnlyProxyVariablesCount() {
+        XCTAssertTrue(ProxyEnvironmentClients.pointsAt(port: 9090, environment: ["PATH=/usr/bin", "HTTPS_PROXY=http://127.0.0.1:9090"]))
+        XCTAssertTrue(ProxyEnvironmentClients.pointsAt(port: 9090, environment: ["all_proxy=127.0.0.1:9090"]))
+        XCTAssertFalse(ProxyEnvironmentClients.pointsAt(port: 9090, environment: ["NO_PROXY=127.0.0.1:9090", "MY_URL=http://127.0.0.1:9090"]))
+        XCTAssertFalse(ProxyEnvironmentClients.pointsAt(port: 9090, environment: ["HTTPS_PROXY=http://127.0.0.1:8888"]))
+    }
+
+    func testProcArgsSplitArgumentsFromEnvironment() {
+        var bytes: [UInt8] = []
+        withUnsafeBytes(of: Int32(2)) { bytes += $0 }
+        bytes += Array("/bin/zsh".utf8) + [0, 0, 0]
+        bytes += Array("zsh".utf8) + [0] + Array("-l".utf8) + [0]
+        bytes += Array("HOME=/Users/me".utf8) + [0] + Array("HTTPS_PROXY=http://127.0.0.1:9090".utf8) + [0, 0]
+        bytes += Array("executable_path=/bin/zsh".utf8) + [0]
+        let parsed = LocalProcessResolver.parseProcArgs(bytes)
+        XCTAssertEqual(parsed.arguments, ["zsh", "-l"])
+        XCTAssertEqual(parsed.environment, ["HOME=/Users/me", "HTTPS_PROXY=http://127.0.0.1:9090"])
+    }
+
+    func testSummaryCountsOnlyOutermostProcesses() {
+        let processes: [ProxyEnvironmentClients.Process] = [
+            .init(pid: 10, parent: 1, path: "/Applications/Claude.app/Contents/Helpers/disclaimer"),
+            .init(pid: 11, parent: 10, path: "/Users/me/Library/Application Support/Claude/claude-code/2.1/claude.app/Contents/MacOS/claude"),
+            .init(pid: 12, parent: 11, path: "/bin/zsh"),
+            .init(pid: 20, parent: 1, path: "/Applications/Claude.app/Contents/Helpers/disclaimer"),
+            .init(pid: 30, parent: 5, path: "/opt/homebrew/bin/node"),
+        ]
+        XCTAssertEqual(ProxyEnvironmentClients.summarize(processes), [
+            .init(name: "Claude Code session", count: 2),
+            .init(name: "node", count: 1),
+        ])
+    }
+}
+
 final class TLSHealthTests: XCTestCase {
     func testUntrustedClientIsNotMistakenForPinning() {
         let health = TLSHealth()
