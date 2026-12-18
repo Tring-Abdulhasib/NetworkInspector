@@ -15,6 +15,7 @@ struct ContentView: View {
                 case .traffic: TrafficView()
                 case .composer: ComposerView()
                 case .overrides: OverridesView()
+                case .jwt: JWTDecoderView()
                 case .setup: SetupView()
                 }
             }
@@ -80,7 +81,7 @@ private struct Rail: View {
         case .traffic: return model.records.isEmpty ? nil : Self.short(model.records.count)
         case .overrides: return model.activeRuleCount > 0 ? String(model.activeRuleCount) : nil
         case .setup: return model.proxyError != nil ? "!" : nil
-        case .composer: return nil
+        case .composer, .jwt: return nil
         }
     }
 

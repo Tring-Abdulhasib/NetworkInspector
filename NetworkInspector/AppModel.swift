@@ -21,6 +21,7 @@ final class AppModel {
         case traffic = "Traffic"
         case composer = "Composer"
         case overrides = "Overrides"
+        case jwt = "JWT"
         case setup = "Setup"
 
         var id: String { rawValue }
@@ -30,6 +31,7 @@ final class AppModel {
             case .traffic: "arrow.left.arrow.right"
             case .composer: "paperplane"
             case .overrides: "square.and.pencil"
+            case .jwt: "key"
             case .setup: "gearshape"
             }
         }
@@ -91,6 +93,8 @@ final class AppModel {
     /// The Composer tab's requests.
     @ObservationIgnored private let wifiPasswords = WiFiPasswordStore(directory: AppModel.supportDirectory)
     let composer = ComposerModel(fileURL: AppModel.supportDirectory.appendingPathComponent("composer.json"))
+    /// The JWT screen. Kept in memory only.
+    let jwtDecoder = JWTDecoderModel()
     @ObservationIgnored private var recordIndex: [UUID: Int] = [:]
     var selectedRecordID: UUID?
     var screen: Screen = .traffic
@@ -563,6 +567,12 @@ final class AppModel {
     func openInComposer(_ record: HTTPRecord) {
         composer.open(record)
         screen = .composer
+    }
+
+    /// Opens a token in the JWT screen, from a Decode tag anywhere in the app.
+    func openInDecoder(_ token: String, source: String?) {
+        jwtDecoder.open(token, source: source)
+        screen = .jwt
     }
 
     // MARK: - Apple TV install over Xcode's pairing

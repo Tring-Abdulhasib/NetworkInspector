@@ -64,6 +64,10 @@
 		E397B9273FD437A7AD2410C2 /* CertificateAuthority.swift in Sources */ = {isa = PBXBuildFile; fileRef = 080FD5D58C5D3BF4F4F33B9A /* CertificateAuthority.swift */; };
 		E45B302C2908ECC58546358C /* libInspectorCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D43470E8542FC22BB101161 /* libInspectorCore.a */; };
 		EABD548873C321DAC8D09EF2 /* SystemProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3B9549D504C86182E08409 /* SystemProxy.swift */; };
+		0F7BD513C0F5460F9E214B80 /* JWT.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60442E8B8B274023B83E84BE /* JWT.swift */; };
+		55C7C7C47BFD4963A74DD070 /* JWTDecoderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40DEFC4CD7AC4825B01BF20D /* JWTDecoderModel.swift */; };
+		933D4B12F2CA4EB2A979B008 /* JWTDecoderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FDF57CF2E7B427D96EE397E /* JWTDecoderView.swift */; };
+		3EDE7DF541454F04A7933076 /* JWTTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9722003C479347B5911D77C6 /* JWTTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +139,10 @@
 		E2A27D934462DB2FC0CC5D4F /* LocalPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPages.swift; sourceTree = "<group>"; };
 		EFEFDB18DD1E71D45369635B /* OverrideRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverrideRules.swift; sourceTree = "<group>"; };
 		FA9BFD6BB63DF6F7DA78E4A0 /* ProxyServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyServer.swift; sourceTree = "<group>"; };
+		60442E8B8B274023B83E84BE /* JWT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JWT.swift; sourceTree = "<group>"; };
+		40DEFC4CD7AC4825B01BF20D /* JWTDecoderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JWTDecoderModel.swift; sourceTree = "<group>"; };
+		2FDF57CF2E7B427D96EE397E /* JWTDecoderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JWTDecoderView.swift; sourceTree = "<group>"; };
+		9722003C479347B5911D77C6 /* JWTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JWTTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -189,6 +197,7 @@
 			isa = PBXGroup;
 			children = (
 				B721C49ED098B6A4E4925B04 /* InspectorCoreTests.swift */,
+				9722003C479347B5911D77C6 /* JWTTests.swift */,
 			);
 			path = InspectorCoreTests;
 			sourceTree = "<group>";
@@ -202,6 +211,7 @@
 				FD5DDA58497541A94F555BDE /* AppModel+Insights.swift */,
 				0C864942FEA0E3740969D5C1 /* MCPTools.swift */,
 				9DA6B4242666E4BF0CD6459C /* ComposerModel.swift */,
+				40DEFC4CD7AC4825B01BF20D /* JWTDecoderModel.swift */,
 				78CD77871CED20D9BA05B8C8 /* Views */,
 				9FFA415E7B22176719AB7055 /* Assets.xcassets */,
 				21EFDA615C530DA72A64DF9E /* Info.plist */,
@@ -217,6 +227,7 @@
 				D85868DCCA8F6D8AF3943B2C /* ContentView.swift */,
 				BAF9BD678D4EE14596DD1993 /* OverridesView.swift */,
 				EAF56EBF7C38230CA26E3FE3 /* ComposerView.swift */,
+				2FDF57CF2E7B427D96EE397E /* JWTDecoderView.swift */,
 				B5D8006125C6C0CAC2B32E13 /* RecordDetailView.swift */,
 				086931AF1AC7C1A3FCBA0882 /* SetupView.swift */,
 				987F85DF447983DC7A5F26BD /* TrafficView.swift */,
@@ -229,6 +240,7 @@
 			isa = PBXGroup;
 			children = (
 				A882701F947815BB85819D14 /* BodyFormats.swift */,
+				60442E8B8B274023B83E84BE /* JWT.swift */,
 				080FD5D58C5D3BF4F4F33B9A /* CertificateAuthority.swift */,
 				68FF3541EA140B840E4565C4 /* ConnectionRouter.swift */,
 				63699FE86DB542246F589C0F /* GraphQL.swift */,
@@ -418,6 +430,7 @@
 				E397B9273FD437A7AD2410C2 /* CertificateAuthority.swift in Sources */,
 				057CE16CF0B964A38FD45181 /* ConnectionRouter.swift in Sources */,
 				416EF8A72FEE5DE719D93EA3 /* GraphQL.swift in Sources */,
+				0F7BD513C0F5460F9E214B80 /* JWT.swift in Sources */,
 				0112E33FCCE7FB100234FA73 /* LocalPages.swift in Sources */,
 				9C675B30FDB8229791B20B45 /* MacTrust.swift in Sources */,
 				D68A4DF528E53D5EDB7C8857 /* Models.swift in Sources */,
@@ -456,10 +469,12 @@
 				5766C06BB87E2CAD8F85E07D /* AppModel+Insights.swift in Sources */,
 				8EFC7774E4F2DC81F707393B /* MCPTools.swift in Sources */,
 				352FAF581D3A9EF62BB0F613 /* ComposerModel.swift in Sources */,
+				55C7C7C47BFD4963A74DD070 /* JWTDecoderModel.swift in Sources */,
 				8E8C9B6A2FAB2A9161650292 /* CodeViewer.swift in Sources */,
 				36FD5A0349A1B6C3EFF4874F /* ContentView.swift in Sources */,
 				37CDEC76BDA393A69F43583D /* OverridesView.swift in Sources */,
 				E16B730D997618AEBEA4DDF2 /* ComposerView.swift in Sources */,
+				933D4B12F2CA4EB2A979B008 /* JWTDecoderView.swift in Sources */,
 				565F1E019C124D88CAF76DE7 /* RecordDetailView.swift in Sources */,
 				A0B91F174A569E82504BF7F9 /* SetupView.swift in Sources */,
 				20BF9673DE99F04AE76D1D6C /* TrafficView.swift in Sources */,
@@ -472,6 +487,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				2CF5B4317C1F1DF69196FDC2 /* InspectorCoreTests.swift in Sources */,
+				3EDE7DF541454F04A7933076 /* JWTTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -80,7 +80,8 @@ struct AttributedCodeBox: @unchecked Sendable, Equatable {
 enum JSONCodeRenderer {
     /// Highlights `text` with `JSONSyntaxHighlighter` when `highlightJSON` is true, or wraps plain monospaced
     /// text otherwise. Safe to call off the main actor.
-    nonisolated static func render(text: String, highlightJSON: Bool) -> AttributedCodeBox {
+    /// With `decodeTags`, a clickable JWT tag goes before each token (see `JWTDecodeTag`).
+    nonisolated static func render(text: String, highlightJSON: Bool, decodeTags: Bool = false) -> AttributedCodeBox {
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let result = NSMutableAttributedString(
             string: text,
@@ -107,10 +108,33 @@ enum JSONCodeRenderer {
             result.endEditing()
         }
 
+        if decodeTags { insertDecodeTags(into: result, text: text, font: font) }
+
         return AttributedCodeBox(
             attributedString: NSAttributedString(attributedString: result),
             wrapsLines: shouldWrapLines(in: text)
         )
+    }
+
+    /// Puts a JWT tag before each token, last first so earlier ranges stay put. The tag is an attachment
+    /// carrying a `pigeon-jwt:` link that `FastCodeTextView` opens in the JWT screen.
+    nonisolated private static func insertDecodeTags(into result: NSMutableAttributedString, text: String, font: NSFont) {
+        guard text.utf8.count <= JWTScanner.bodyLimit else { return }
+        let matches = JWTScanner.matches(in: text)
+        guard !matches.isEmpty else { return }
+        let image = JWTDecodeTag.attachmentImage()
+        result.beginEditing()
+        for match in matches.reversed() {
+            guard let link = JWTDecodeTag.link(for: match.jwt.token) else { continue }
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = NSRect(x: 0, y: font.descender + 1, width: image.size.width, height: image.size.height)
+            let tag = NSMutableAttributedString(attachment: attachment)
+            tag.addAttributes([.link: link, .font: font, .toolTip: "Decode this JWT"],
+                              range: NSRange(location: 0, length: tag.length))
+            result.insert(tag, at: match.range.location)
+        }
+        result.endEditing()
     }
 
     /// Minified payloads without newlines wrap tens of thousands of lines on every split resize; scroll horizontally instead.
@@ -125,9 +149,16 @@ enum JSONCodeRenderer {
 struct FastCodeTextView: NSViewRepresentable, Equatable {
     let content: AttributedCodeBox
 
-    final class Coordinator {
+    final class Coordinator: NSObject, NSTextViewDelegate {
         var renderedID: UUID?
         var renderedWrapsLines: Bool?
+
+        /// A JWT tag before a token: open the token in the JWT screen.
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let url = link as? URL, let token = JWTDecodeTag.token(fromLink: url) else { return false }
+            MainActor.assumeIsolated { AppModel.shared.openInDecoder(token, source: "Body") }
+            return true
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -144,7 +175,10 @@ struct FastCodeTextView: NSViewRepresentable, Equatable {
         textContainer.widthTracksTextView = content.wrapsLines
         layoutManager.addTextContainer(textContainer)
 
-        let textView = NSTextView(frame: .zero, textContainer: textContainer)
+        let textView = CodeTextView(frame: .zero, textContainer: textContainer)
+        textView.delegate = context.coordinator
+        // Tags are images: no link colour or underline, just the pointing hand.
+        textView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
@@ -217,5 +251,17 @@ struct FramedCodeTextView: View, Equatable {
             .equatable()
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line))
+    }
+}
+
+/// Copies selected code without the JWT tags, which are attachments in the text.
+private final class CodeTextView: NSTextView {
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let storage = textStorage else { return super.writeSelection(to: pboard, types: types) }
+        let text = selectedRanges.map { storage.attributedSubstring(from: $0.rangeValue).string }
+            .joined(separator: "\n")
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+        pboard.clearContents()
+        return pboard.setString(text, forType: .string)
     }
 }

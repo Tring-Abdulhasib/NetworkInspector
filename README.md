@@ -43,7 +43,7 @@ Turning on certificate trust on the device is the one step Apple does not let an
 ## Features
 
 - **Light and dark** in the icon's colours: ivory, ash and white. A rail on the left switches between
-  Traffic, Composer, Overrides and Setup (`⌘1`–`⌘4`), and holds the Auto / Light / Dark button.
+  Traffic, Composer, Overrides, JWT and Setup (`⌘1`–`⌘5`), and holds the Auto / Light / Dark button.
 - **Device cards** for each device: a sparkline, calls, failures, p50 and its top apps (from the User-Agent).
   Devices and apps sit side by side, three of each up front (pinned first, then the busiest) and the rest
   under *More*.
@@ -71,6 +71,12 @@ Turning on certificate trust on the device is the one step Apple does not let an
   add or remove overrides, export calls to a file, so they can check what an app does over the network without a person reading
   the traffic. Setup shows the snippet for each client. ChatGPT connects only to servers on the internet,
   so it would need a tunnel to this Mac.
+- **JWT decoder:** as on jwt.io. Paste a token (a `Bearer ` prefix is fine) to see its header and payload,
+  as JSON or as a table of claims with what each means, and whether it has expired. Enter the secret
+  (HS256/384/512) or the public key (RS, PS, ES and EdDSA, as PEM, a certificate, a JWK or a JWK Set) to verify
+  the signature. Wherever a token shows up in a call (headers, query parameters, the JSON tree, tables and the
+  JSON/Raw view) a small **JWT ▸** tag sits before it: click it to open the token in the decoder. Tokens and
+  secrets are never saved or sent anywhere.
 - **Pinning-aware:** a host that rejects the certificate twice, from a device that otherwise trusts it,
   is passed through undecrypted so the app keeps working. If a device does not trust the certificate yet,
   the traffic list says so instead of failing silently.
