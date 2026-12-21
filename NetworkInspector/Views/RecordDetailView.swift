@@ -7,6 +7,7 @@ import SwiftUI
 struct RecordDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var panelGeometry
     let record: HTTPRecord
     /// The response being edited in place, until Override saves it or Cancel drops it. Kept non-optional:
     /// a binding unwrapped from an optional crashes when the editor closes and sets it to nil.
@@ -34,6 +35,15 @@ struct RecordDetailView: View {
     private var needsCompactBodyHeader: Bool {
         let split = columnSplit(for: layoutToEdit ?? model.customDetailLayout)
         return (pane.width - Self.panelSpacing) * CGFloat(min(split, 1 - split)) < 480
+    }
+
+    private var overrideAnimation: Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.28)
+    }
+
+    private struct PanelGeometryID: Hashable {
+        let record: UUID
+        let part: Part
     }
 
     private struct PanelDrag {
@@ -102,7 +112,7 @@ struct RecordDetailView: View {
                 model.inlineOverrideRequest = nil
                 guard model.showsDetailResponse, layoutToEdit == nil else { return }
                 startEditingOverride()
-                withAnimation(.snappy) { proxy.scrollTo(Part.response, anchor: .top) }
+                withAnimation(overrideAnimation) { proxy.scrollTo(Part.response, anchor: .top) }
             }
         }
     }
@@ -256,7 +266,11 @@ struct RecordDetailView: View {
             let rule = OverrideRule.from(record)
             overrideDraft = OverrideDraft(ruleID: nil, ruleName: nil, statusCode: rule.statusCode, body: rule.body)
         }
-        isEditingOverride = true
+        withAnimation(overrideAnimation) { isEditingOverride = true }
+    }
+
+    private func closeOverride() {
+        withAnimation(overrideAnimation) { isEditingOverride = false }
     }
 
     private func parts(query: [KeyValue]) -> [Part] {
@@ -364,6 +378,12 @@ struct RecordDetailView: View {
             }
         } else {
             section(card.part, query: query, height: card.height.map { CGFloat($0) }, compact: compact)
+                .matchedGeometryEffect(
+                    id: PanelGeometryID(record: record.id, part: card.part),
+                    in: panelGeometry,
+                    properties: card.part == .response ? .frame : .position,
+                    anchor: .topLeading
+                )
         }
     }
 
@@ -385,7 +405,7 @@ struct RecordDetailView: View {
             switch part {
             case .response:
                 if isEditingOverride && layoutToEdit == nil {
-                    InlineOverrideEditor(record: record, draft: $overrideDraft) { isEditingOverride = false }
+                    InlineOverrideEditor(record: record, draft: $overrideDraft, close: closeOverride)
                 } else {
                     responseSection(height: height, compact: compact)
                 }
