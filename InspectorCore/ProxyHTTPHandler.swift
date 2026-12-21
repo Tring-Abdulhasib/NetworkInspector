@@ -407,6 +407,24 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
             }
     }
 
+    /// The full URL of a request that arrived through a `CONNECT host:port` tunnel.
+    ///
+    /// Requests there normally carry only a path (`/ServiceLogin?continue=https://…`). Only a target that
+    /// starts with a scheme and has a host is a full URL: checking for "://" anywhere mistook paths with a URL
+    /// in their query for full URLs, which left them with no host and failed Google sign-in with "unsupported URL".
+    static func tunnelURL(uri: String, host: String, port: Int, decrypted: Bool) -> URL? {
+        if !uri.hasPrefix("/"), let absolute = URL(string: uri), absolute.host != nil,
+           ["http", "https"].contains(absolute.scheme?.lowercased() ?? "") {
+            return absolute
+        }
+        let scheme = decrypted ? "https" : "http"
+        let defaultPort = decrypted ? 443 : 80
+        let hostPart = host.contains(":") ? "[\(host)]" : host
+        let authority = port == defaultPort ? hostPart : "\(hostPart):\(port)"
+        let path = uri.hasPrefix("/") ? uri : "/\(uri)"
+        return URL(string: "\(scheme)://\(authority)\(path)")
+    }
+
     private enum Resolution {
         case remote(URL)
         case localPage(String)
@@ -417,13 +435,9 @@ final class ProxyHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
         let uri = head.uri
         switch mode {
         case .decrypted(let host, let port), .plainThroughTunnel(let host, let port):
-            if uri.contains("://") { return URL(string: uri).map(Resolution.remote) ?? .invalid }
-            let scheme: String
-            if case .decrypted = mode { scheme = "https" } else { scheme = "http" }
-            let defaultPort = scheme == "https" ? 443 : 80
-            let hostPart = host.contains(":") ? "[\(host)]" : host
-            let authority = port == defaultPort ? hostPart : "\(hostPart):\(port)"
-            return URL(string: "\(scheme)://\(authority)\(uri)").map(Resolution.remote) ?? .invalid
+            let isDecrypted: Bool
+            if case .decrypted = mode { isDecrypted = true } else { isDecrypted = false }
+            return Self.tunnelURL(uri: uri, host: host, port: port, decrypted: isDecrypted).map(Resolution.remote) ?? .invalid
         case .plain:
             if uri.hasPrefix("/") {
                 // Not a proxy request: someone opened http://<mac-ip>:<port>/ directly.

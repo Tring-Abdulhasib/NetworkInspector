@@ -1477,6 +1477,28 @@ final class SetCookieSplittingTests: XCTestCase {
     }
 }
 
+/// Regression: a path with a URL in its query (Google's `/ServiceLogin?continue=https://…`) was taken for a full
+/// URL, lost its host, and failed with "unsupported URL".
+final class TunnelURLTests: XCTestCase {
+    func testPathWithURLInQueryKeepsTheTunnelHost() {
+        let url = ProxyHTTPHandler.tunnelURL(uri: "/ServiceLogin?continue=https://mail.google.com/mail/&hl=en",
+                                             host: "accounts.google.com", port: 443, decrypted: true)
+        XCTAssertEqual(url?.absoluteString, "https://accounts.google.com/ServiceLogin?continue=https://mail.google.com/mail/&hl=en")
+    }
+
+    func testAbsoluteTargetIsUsedAsIs() {
+        let url = ProxyHTTPHandler.tunnelURL(uri: "http://example.com/a?b=1", host: "example.com", port: 80, decrypted: false)
+        XCTAssertEqual(url?.absoluteString, "http://example.com/a?b=1")
+    }
+
+    func testNonDefaultPortAndIPv6HostAreKept() {
+        XCTAssertEqual(ProxyHTTPHandler.tunnelURL(uri: "/x", host: "api.example.com", port: 8443, decrypted: true)?.absoluteString,
+                       "https://api.example.com:8443/x")
+        XCTAssertEqual(ProxyHTTPHandler.tunnelURL(uri: "/x", host: "::1", port: 443, decrypted: true)?.absoluteString,
+                       "https://[::1]/x")
+    }
+}
+
 final class UpgradeDetectionTests: XCTestCase {
     func testWebSocketUpgradeIsDetected() {
         var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/socket")
