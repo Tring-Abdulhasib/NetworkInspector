@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.4.1: Sign-ins keep working while this Mac is captured
+
+### What changed for people using the app
+
+- **No more surprise logouts.** When a server set several cookies at once, Pigeon passed them on as one
+  header, so the browser kept only the first. ChatGPT lost its session and signed out, Slack kept failing to
+  refresh its session and logged out, and OAuth sign-ins could not finish. Every cookie now reaches the app
+  on its own, as the server sent it. The Composer shows each cookie on its own line too.
+- **Google sign-in works.** Pages whose address carries another URL in it, such as Google's
+  `ServiceLogin?continue=https://…`, failed with "Pigeon could not reach the server: unsupported URL".
+  They now load normally.
+
 ## 0.4.0: Custom detail layouts, JWT decoder and in-place overrides
 
 ### What changed for people using the app
