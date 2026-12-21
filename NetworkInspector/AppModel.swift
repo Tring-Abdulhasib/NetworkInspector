@@ -166,7 +166,8 @@ final class AppModel {
     }
 
     func newDetailLayout() -> TrafficDetailLayout {
-        let cards = customDetailLayout?.cards ?? TrafficDetailLayout.Part.allCases.enumerated().map { index, part in
+        let separateParts = TrafficDetailLayout.Part.allCases.filter { $0 != .mergedRequest }
+        let cards = customDetailLayout?.cards ?? separateParts.enumerated().map { index, part in
             let placement: TrafficDetailLayout.Placement
             if detailLayout == .stacked || part == .summary {
                 placement = .full

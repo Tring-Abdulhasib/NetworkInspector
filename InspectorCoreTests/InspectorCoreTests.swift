@@ -60,31 +60,101 @@ final class TrafficDetailLayoutTests: XCTestCase {
         XCTAssertNil(layout.cards[1].height)
     }
 
-    func testWidthSnapsAtTheEdgesAndUsesFullWidthInTheCenter() {
-        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.1), .left)
-        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.3), .full)
-        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.7), .full)
-        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.9), .right)
-    }
+    private let pane = TrafficDetailLayout.Pane(minX: 0, width: 600, spacing: 12)
+    private let frames: [TrafficDetailLayout.Part: CGRect] = [
+        .response: CGRect(x: 0, y: 0, width: 600, height: 100),
+        .headers: CGRect(x: 0, y: 112, width: 294, height: 188),
+        .query: CGRect(x: 306, y: 112, width: 294, height: 68),
+        .timing: CGRect(x: 0, y: 312, width: 600, height: 78)
+    ]
 
-    func testPointerPositionChoosesAnInsertionPointAcrossUnevenColumns() {
-        var layout = TrafficDetailLayout(name: "Inspection", cards: [
+    private func unevenColumns() -> TrafficDetailLayout {
+        TrafficDetailLayout(name: "Inspection", cards: [
             .init(.response), .init(.headers, placement: .left), .init(.query, placement: .right), .init(.timing)
         ])
-        let frames: [TrafficDetailLayout.Part: CGRect] = [
-            .response: CGRect(x: 0, y: 0, width: 600, height: 100),
-            .headers: CGRect(x: 0, y: 112, width: 294, height: 188),
-            .query: CGRect(x: 306, y: 112, width: 294, height: 68),
-            .timing: CGRect(x: 0, y: 312, width: 600, height: 78)
-        ]
+    }
 
-        XCTAssertEqual(layout.insertionAnchor(at: 130, for: .right, frames: frames), .query)
-        XCTAssertEqual(layout.insertionAnchor(at: 180, for: .left, frames: frames), .headers)
-        XCTAssertEqual(layout.insertionAnchor(at: 180, for: .right, frames: frames), .timing)
-        XCTAssertNil(layout.insertionAnchor(at: 420, for: .full, frames: frames))
+    func testWidthFollowsTheColumnUnderTheCardAndOnlyTheGapMeansFullWidth() {
+        let layout = unevenColumns()
+        XCTAssertEqual(layout.placement(atCenter: 30, in: pane), .left)
+        // Well inside the left column, though past its first quarter.
+        XCTAssertEqual(layout.placement(atCenter: 230, in: pane), .left)
+        XCTAssertEqual(layout.placement(atCenter: 300, in: pane), .full)
+        XCTAssertEqual(layout.placement(atCenter: 370, in: pane), .right)
+    }
 
-        layout.remove(.query)
-        XCTAssertEqual(layout.insertionAnchor(at: 180, for: .right, frames: frames), .headers)
+    func testDroppingOverAColumnJoinsItWhereThePointerIs() throws {
+        var layout = unevenColumns()
+        let drop = try XCTUnwrap(layout.drop(.timing, centerX: 230, y: 250, frames: frames, pane: pane))
+        XCTAssertEqual(drop.placement, .left)
+        XCTAssertEqual(drop.parts, [.response, .headers, .timing, .query])
+        XCTAssertEqual(drop.indicator, CGRect(x: 0, y: 304, width: 294, height: 4))
+
+        layout.apply(drop)
+        XCTAssertEqual(layout.sections().map { $0.cards.map(\.part) }, [[.response], [.headers, .timing, .query]])
+    }
+
+    func testFullWidthDropBetweenColumnsSplitsThemAndKeepsEachColumnsOrder() throws {
+        var layout = unevenColumns()
+        // Below the short right column, beside the top half of the tall left one.
+        let drop = try XCTUnwrap(layout.drop(.response, centerX: 300, y: 190, frames: frames, pane: pane))
+        XCTAssertEqual(drop.placement, .full)
+        XCTAssertEqual(drop.parts, [.query, .response, .headers, .timing])
+        XCTAssertEqual(drop.indicator.midY, 186)
+
+        layout.apply(drop)
+        XCTAssertEqual(layout.sections().map { $0.cards.map(\.part) }, [[.query], [.response], [.headers], [.timing]])
+    }
+
+    func testAnEmptyColumnShowsASlotAndAHalfCardBesideAFullOneJoinsTheColumnsAbove() throws {
+        let layout = TrafficDetailLayout(name: "Inspection", cards: [
+            .init(.response), .init(.headers, placement: .left), .init(.timing), .init(.summary)
+        ])
+        let empty = try XCTUnwrap(layout.drop(.timing, centerX: 450, y: 150, frames: frames, pane: pane))
+        XCTAssertEqual(empty.parts, [.response, .timing, .headers, .summary])
+        XCTAssertEqual(empty.indicator, CGRect(x: 306, y: 112, width: 294, height: 48))
+
+        var framesWithSummary = frames
+        framesWithSummary[.summary] = CGRect(x: 0, y: 402, width: 600, height: 60)
+        let beside = try XCTUnwrap(layout.drop(.summary, centerX: 100, y: 320, frames: framesWithSummary, pane: pane))
+        XCTAssertEqual(beside.placement, .left)
+        XCTAssertEqual(beside.parts, [.response, .headers, .summary, .timing])
+        XCTAssertEqual(beside.indicator.midY, 306)
+    }
+
+    func testDroppingInPlaceChangesNothingAndKeepsResizedHeights() throws {
+        var layout = unevenColumns()
+        layout.resize(.headers, height: 300)
+        let drop = try XCTUnwrap(layout.drop(.headers, centerX: 147, y: 200, frames: frames, pane: pane))
+        XCTAssertFalse(layout.changes(drop))
+
+        let moved = try XCTUnwrap(layout.drop(.headers, centerX: 450, y: 170, frames: frames, pane: pane))
+        layout.apply(moved)
+        XCTAssertEqual(layout.cards.first { $0.part == .headers }?.placement, .right)
+        XCTAssertEqual(layout.cards.first { $0.part == .headers }?.height, 300)
+    }
+
+    func testMergedRequestIsAPanelThatCanBeAddedAndSaved() throws {
+        var layout = TrafficDetailLayout(name: "Inspection", cards: [.init(.response)])
+        XCTAssertEqual(TrafficDetailLayout.Part.mergedRequest.title, "Merged request")
+        XCTAssertTrue(layout.place(.mergedRequest, at: .right))
+        let restored = try JSONDecoder().decode(TrafficDetailLayout.self, from: JSONEncoder().encode(layout))
+        XCTAssertEqual(restored.cards.map(\.part), [.response, .mergedRequest])
+        XCTAssertEqual(restored.cards.last?.placement, .right)
+    }
+
+    func testColumnSplitMovesTheLanesAndDecodesOlderLayoutsAsEqualColumns() throws {
+        var layout = unevenColumns()
+        layout.setColumnSplit(0.3)
+        XCTAssertEqual(layout.lane(.left, in: pane).upperBound, 588 * 0.3, accuracy: 0.001)
+        XCTAssertEqual(layout.placement(atCenter: 300, in: pane), .right)
+        layout.setColumnSplit(5)
+        XCTAssertEqual(layout.columnSplit, TrafficDetailLayout.columnSplitRange.upperBound)
+
+        let restored = try JSONDecoder().decode(TrafficDetailLayout.self, from: JSONEncoder().encode(layout))
+        XCTAssertEqual(restored.columnSplit, layout.columnSplit)
+        let older = #"{"id":"\#(UUID().uuidString)","name":"Old","cards":[{"part":"response","placement":"full"}]}"#
+        XCTAssertEqual(try JSONDecoder().decode(TrafficDetailLayout.self, from: Data(older.utf8)).columnSplit, 0.5)
     }
 }
 

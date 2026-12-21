@@ -1,3 +1,4 @@
+import AppKit
 import InspectorCore
 import SwiftUI
 
@@ -68,7 +69,6 @@ struct DetailEditorFrames: PreferenceKey {
 struct EditableDetailPanel<Content: View>: View {
     let card: TrafficDetailLayout.Card
     let dragged: Bool
-    let destination: Bool
     let onDrag: (DragGesture.Value) -> Void
     let finishDrag: (DragGesture.Value) -> Void
     let place: (TrafficDetailLayout.Placement) -> Void
@@ -104,10 +104,18 @@ struct EditableDetailPanel<Content: View>: View {
         .background(Theme.chrome, in: RoundedRectangle(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(destination ? Theme.accent : Theme.line2, lineWidth: destination ? 2 : 1)
+                .strokeBorder(dragged ? Theme.accent : Theme.line2,
+                              style: StrokeStyle(lineWidth: 1, dash: dragged ? [5, 4] : []))
                 .allowsHitTesting(false)
         }
-        .opacity(dragged ? 0.28 : 1)
+        .opacity(dragged ? 0.35 : 1)
+        // The whole panel is a handle; its buttons, menu and resize bar keep their own clicks and drags.
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(DetailEditorSpace.viewport))
+            .onChanged(onDrag)
+            .onEnded(finishDrag))
+        .pointer(.grab)
+        .help("Drag \(card.part.title) anywhere. Drop it over a column to fit that column, or over the gap between columns for full width.")
         .background {
             GeometryReader { geometry in
                 Color.clear.preference(key: DetailEditorFrames.self,
@@ -121,11 +129,6 @@ struct EditableDetailPanel<Content: View>: View {
             Image(systemName: "line.3.horizontal")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 24)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(DetailEditorSpace.viewport))
-                    .onChanged(onDrag)
-                    .onEnded(finishDrag))
-                .help("Drag \(card.part.title) to the center or an edge to change its width")
             Menu {
                 ForEach(TrafficDetailLayout.Placement.allCases) { placement in
                     Button(placement.title) { place(placement) }
@@ -166,11 +169,109 @@ struct EditableDetailPanel<Content: View>: View {
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .updating($heightDelta) { value, delta, _ in delta = value.translation.height }
                 .onEnded { value in resize(boundedHeight(baseHeight + Int(value.translation.height))) })
-            .help("Drag to resize \(card.part.title)")
+            .onTapGesture(count: 2) { resize(nil) }
+            .pointer(.rowResize)
+            .help("Drag to resize \(card.part.title). Double-click for automatic height.")
             .accessibilityLabel("Height of \(card.part.title)")
             .accessibilityAdjustableAction { direction in
                 if direction == .increment { resize(boundedHeight(baseHeight + 40)) }
                 if direction == .decrement { resize(boundedHeight(baseHeight - 40)) }
             }
+    }
+}
+
+/// The handle in the gap between two columns: drag it to change their widths, double-click for equal widths.
+struct ColumnSplitHandle: View {
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat) -> Void
+    let reset: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(isHovered ? Theme.accent.opacity(0.5) : Color.clear)
+                .frame(width: 2)
+            Capsule()
+                .fill(isHovered ? Theme.accent : Theme.line2)
+                .frame(width: 4, height: 36)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { onChanged($0.translation.width) }
+            .onEnded { onEnded($0.translation.width) })
+        .onTapGesture(count: 2, perform: reset)
+        .pointer(.columnResize)
+        .help("Drag to change the column widths. Double-click for equal widths.")
+        .accessibilityLabel("Column widths")
+    }
+}
+
+/// Scrolls the detail pane while a panel is dragged near its top or bottom edge.
+@MainActor
+final class DetailScrollDriver {
+    fileprivate weak var scrollView: NSScrollView?
+
+    /// Scrolls by `distance` points (positive is down); false at either end.
+    @discardableResult
+    func scroll(by distance: CGFloat) -> Bool {
+        guard let scrollView, let document = scrollView.documentView else { return false }
+        let clip = scrollView.contentView
+        let range = max(0, document.frame.height - clip.bounds.height)
+        var origin = clip.bounds.origin
+        let target = min(max(origin.y + (document.isFlipped ? distance : -distance), 0), range)
+        guard abs(target - origin.y) >= 0.5 else { return false }
+        origin.y = target
+        clip.scroll(to: origin)
+        scrollView.reflectScrolledClipView(clip)
+        return true
+    }
+}
+
+/// Finds the scroll view around the detail panels for `DetailScrollDriver`.
+struct DetailScrollViewLocator: NSViewRepresentable {
+    let driver: DetailScrollDriver
+
+    func makeNSView(context: Context) -> LocatorView {
+        let view = LocatorView()
+        view.driver = driver
+        return view
+    }
+
+    func updateNSView(_ view: LocatorView, context: Context) {
+        view.driver = driver
+        driver.scrollView = view.enclosingScrollView
+    }
+
+    final class LocatorView: NSView {
+        weak var driver: DetailScrollDriver?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            driver?.scrollView = enclosingScrollView
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+private enum EditorPointer {
+    case grab, rowResize, columnResize
+}
+
+private extension View {
+    @ViewBuilder
+    func pointer(_ pointer: EditorPointer) -> some View {
+        if #available(macOS 15.0, *) {
+            switch pointer {
+            case .grab: pointerStyle(.grabIdle)
+            case .rowResize: pointerStyle(.rowResize)
+            case .columnResize: pointerStyle(.columnResize)
+            }
+        } else {
+            self
+        }
     }
 }

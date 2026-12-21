@@ -16,32 +16,45 @@ struct RecordDetailView: View {
     @State private var viewportSize = CGSize.zero
     @State private var editorFrames: [Part: CGRect] = [:]
     @State private var drag: PanelDrag?
+    @State private var scrollDriver = DetailScrollDriver()
+    /// How far the column gap has been dragged, in points, until the drag ends.
+    @State private var splitDrag: CGFloat?
 
     typealias Part = TrafficDetailLayout.Part
     private static let panelInset: CGFloat = 18
     private static let panelSpacing: CGFloat = 12
+    private static let previewMaxHeight: CGFloat = 220
+    /// How close to the top or bottom of the pane a dragged panel starts scrolling it.
+    private static let autoScrollEdge: CGFloat = 56
+
+    private var pane: TrafficDetailLayout.Pane {
+        .init(minX: Self.panelInset, width: viewportSize.width - 2 * Self.panelInset, spacing: Self.panelSpacing)
+    }
+
     private var needsCompactBodyHeader: Bool {
-        (viewportSize.width - 2 * Self.panelInset - Self.panelSpacing) / 2 < 480
+        let split = columnSplit(for: layoutToEdit ?? model.customDetailLayout)
+        return (pane.width - Self.panelSpacing) * CGFloat(min(split, 1 - split)) < 480
     }
 
     private struct PanelDrag {
         let part: Part
-        let placement: TrafficDetailLayout.Placement
-        let anchor: Part?
+        /// The pointer's distance from the panel's center when the drag started, so the panel moves with it.
+        let centerOffset: CGFloat
         let grabOffset: CGFloat
-        let top: CGFloat
+        var location: CGPoint
+        var target: TrafficDetailLayout.Drop?
     }
 
     var body: some View {
         let query = FormEncoding.queryParameters(of: record.url)
         let parts = parts(query: query)
-        let available = Set(parts + [.summary])
+        let available = Set(parts + [.summary, .mergedRequest])
         let custom = layoutToEdit ?? model.customDetailLayout
         let jumpParts = custom?.cards.map(\.part).filter { available.contains($0) } ?? parts
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if let draft = layoutToEdit {
-                    editingBar(for: draft)
+                    editingBar(for: draft, proxy: proxy)
                 } else {
                     JumpBar(record: record, parts: jumpParts, edit: { layoutToEdit = $0 }) { part in
                         withAnimation(.snappy) { proxy.scrollTo(part, anchor: .top) }
@@ -65,12 +78,18 @@ struct RecordDetailView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 22)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { DetailScrollViewLocator(driver: scrollDriver) }
                 }
                 .background(Theme.bg)
                 .coordinateSpace(name: DetailEditorSpace.viewport)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
-                .onPreferenceChange(DetailEditorFrames.self) { editorFrames = $0 }
+                .onPreferenceChange(DetailEditorFrames.self) { frames in
+                    editorFrames = frames
+                    // Scrolling moves the panels under a still pointer, so the drop target can change.
+                    if drag != nil { updateDropTarget() }
+                }
                 .overlay(alignment: .topLeading) { dragPreview(query: query, available: available) }
+                .task(id: drag?.part) { await autoScrollWhileDragging() }
             }
             .onChange(of: record.id) {
                 if model.inlineOverrideRequest != record.id { isEditingOverride = false }
@@ -88,13 +107,16 @@ struct RecordDetailView: View {
         }
     }
 
-    private func editingBar(for draft: TrafficDetailLayout) -> some View {
+    private func editingBar(for draft: TrafficDetailLayout, proxy: ScrollViewProxy) -> some View {
         let exists = model.customDetailLayouts.contains { $0.id == draft.id }
         let name = Binding(get: { layoutToEdit?.name ?? "" }, set: { layoutToEdit?.name = $0 })
         return DetailLayoutEditingBar(
             name: name,
             available: Part.allCases.filter { !draft.includes($0) },
-            add: { part in editLayout { $0.place(part, at: .full) } },
+            add: { part in
+                editLayout { $0.place(part, at: .full) }
+                Task { @MainActor in withAnimation(.snappy) { proxy.scrollTo(part, anchor: .bottom) } }
+            },
             cancel: closeLayoutEditor,
             save: {
                 guard var layout = layoutToEdit else { return }
@@ -112,6 +134,7 @@ struct RecordDetailView: View {
 
     private func closeLayoutEditor() {
         drag = nil
+        splitDrag = nil
         layoutToEdit = nil
     }
 
@@ -122,46 +145,106 @@ struct RecordDetailView: View {
     }
 
     private func dragPanel(_ part: Part, value: DragGesture.Value) {
-        guard let draft = layoutToEdit, let frame = editorFrames[part], viewportSize.width > 0 else { return }
-        let paneWidth = max(1, viewportSize.width - 2 * Self.panelInset)
-        let placement = TrafficDetailLayout.Placement.snap(at: (value.location.x - Self.panelInset) / paneWidth)
-        let anchor = abs(value.translation.height) < 10
-            ? part
-            : draft.insertionAnchor(at: value.location.y, for: placement, frames: editorFrames)
-        let grabOffset = drag?.grabOffset ?? value.startLocation.y - frame.minY
-        drag = PanelDrag(part: part, placement: placement, anchor: anchor,
-                         grabOffset: grabOffset, top: value.location.y - grabOffset)
+        guard layoutToEdit != nil, let frame = editorFrames[part], viewportSize.width > 0 else { return }
+        var current = drag ?? PanelDrag(
+            part: part,
+            centerOffset: value.startLocation.x - frame.midX,
+            // A tall panel's preview is cut short, so keep the pointer on the part of it that shows.
+            grabOffset: min(max(0, value.startLocation.y - frame.minY), Self.previewMaxHeight - 28),
+            location: value.location,
+            target: nil
+        )
+        current.location = value.location
+        drag = current
+        updateDropTarget()
+    }
+
+    private func updateDropTarget() {
+        guard var current = drag, let draft = layoutToEdit, viewportSize.width > 0 else { return }
+        let target = draft.drop(current.part, centerX: current.location.x - current.centerOffset,
+                                y: current.location.y, frames: editorFrames, pane: pane)
+        if target?.placement != current.target?.placement || target?.parts != current.target?.parts {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        current.target = target
+        drag = current
     }
 
     private func finishDraggingPanel(_ part: Part, value: DragGesture.Value) {
         defer { drag = nil }
-        guard CGRect(origin: .zero, size: viewportSize).contains(value.location) else { return }
+        // Letting go beside the pane cancels the move; above or below it still drops, since the pane scrolls there.
+        guard value.location.x >= 0, value.location.x <= viewportSize.width else { return }
         dragPanel(part, value: value)
-        guard let drag else { return }
-        editLayout { $0.place(drag.part, at: drag.placement, before: drag.anchor) }
+        guard let target = drag?.target, layoutToEdit?.changes(target) == true else { return }
+        editLayout { $0.apply(target) }
+    }
+
+    /// Scrolls the pane while a dragged panel is held near its top or bottom, faster the closer it gets.
+    private func autoScrollWhileDragging() async {
+        while drag != nil, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(16))
+            guard let y = drag?.location.y, viewportSize.height > 2 * Self.autoScrollEdge else { continue }
+            let edge = Self.autoScrollEdge
+            let depth = y < edge ? y - edge : max(0, y - (viewportSize.height - edge))
+            guard depth != 0 else { continue }
+            scrollDriver.scroll(by: min(max(depth / edge, -1.5), 1.5) * 16)
+        }
+    }
+
+    private func columnSplit(for layout: TrafficDetailLayout?) -> Double {
+        let split = layout?.columnSplit ?? 0.5
+        guard layoutToEdit != nil, let splitDrag else { return split }
+        return TrafficDetailLayout.boundedSplit(split + Double(splitDrag / max(1, pane.width - Self.panelSpacing)))
     }
 
     @ViewBuilder
     private func dragPreview(query: [KeyValue], available: Set<Part>) -> some View {
-        if let drag, let card = layoutToEdit?.cards.first(where: { $0.part == drag.part }) {
-            GeometryReader { geometry in
-                let full = max(1, geometry.size.width - 2 * Self.panelInset)
-                let half = max(1, (full - Self.panelSpacing) / 2)
-                let width = drag.placement == .full ? full : half
-                let left = drag.placement == .right ? Self.panelInset + half + Self.panelSpacing : Self.panelInset
+        if let drag, let layout = layoutToEdit, let card = layout.cards.first(where: { $0.part == drag.part }),
+           viewportSize.width > 0 {
+            let placement = drag.target?.placement ?? card.placement
+            let lane = layout.lane(placement, in: pane)
+            let width = lane.upperBound - lane.lowerBound
+            let center = drag.location.x - drag.centerOffset
+            let left = min(max(center - width / 2, 0), max(0, viewportSize.width - width))
+            ZStack(alignment: .topLeading) {
+                if let indicator = drag.target?.indicator {
+                    dropIndicator(indicator)
+                }
                 panelContent(card.part, query: query, available: available,
-                             height: card.height.map { CGFloat($0) }, compact: drag.placement != .full)
+                             height: card.height.map { CGFloat($0) }, compact: placement != .full)
                     .frame(width: width, alignment: .leading)
+                    .frame(maxHeight: Self.previewMaxHeight, alignment: .top)
+                    .clipped()
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.75), .init(color: .black.opacity(0.35), location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
                     .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.accent, lineWidth: 1.5))
                     .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
-                    .offset(x: left, y: drag.top)
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: drag.placement)
+                    .offset(x: left, y: drag.location.y - drag.grabOffset)
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: placement)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+    }
+
+    /// A line where the panel will go, or a slot when it fills an empty column.
+    private func dropIndicator(_ rect: CGRect) -> some View {
+        Group {
+            if rect.height > 6 {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Theme.accent.opacity(0.12))
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
+            } else {
+                Capsule().fill(Theme.accent)
+            }
+        }
+        .frame(width: rect.width, height: rect.height)
+        .offset(x: rect.minX, y: rect.minY)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.15), value: rect)
     }
 
     private func startEditingOverride() {
@@ -215,11 +298,21 @@ struct RecordDetailView: View {
                 .font(.callout)
                 .foregroundStyle(Theme.text2)
         }
+        let split = CGFloat(columnSplit(for: layout))
+        let leftWidth = viewportSize.width > 0 ? max(0, (pane.width - Self.panelSpacing) * split) : nil
         ForEach(sections) { group in
             if (layoutToEdit != nil || viewportSize.width >= 620) && !group.isFullWidth {
                 HStack(alignment: .top, spacing: Self.panelSpacing) {
                     customColumn(group.cards.filter { $0.placement == .left }, query: query, available: available)
+                        .frame(width: leftWidth)
                     customColumn(group.cards.filter { $0.placement == .right }, query: query, available: available)
+                }
+                .overlay(alignment: .topLeading) {
+                    if layoutToEdit != nil, let leftWidth {
+                        columnSplitHandle(layout)
+                            .frame(width: Self.panelSpacing + 6)
+                            .offset(x: leftWidth - 3)
+                    }
                 }
             } else {
                 ForEach(group.cards) { card in
@@ -227,6 +320,19 @@ struct RecordDetailView: View {
                 }
             }
         }
+    }
+
+    private func columnSplitHandle(_ layout: TrafficDetailLayout) -> some View {
+        ColumnSplitHandle(
+            onChanged: { splitDrag = $0 },
+            onEnded: { translation in
+                splitDrag = translation
+                let split = columnSplit(for: layout)
+                splitDrag = nil
+                layoutToEdit?.setColumnSplit(split)
+            },
+            reset: { editLayout { $0.setColumnSplit(0.5) } }
+        )
     }
 
     private func customColumn(_ cards: [TrafficDetailLayout.Card], query: [KeyValue], available: Set<Part>) -> some View {
@@ -244,7 +350,6 @@ struct RecordDetailView: View {
             EditableDetailPanel(
                 card: card,
                 dragged: drag?.part == card.part,
-                destination: drag?.anchor == card.part && drag?.part != card.part,
                 onDrag: { dragPanel(card.part, value: $0) },
                 finishDrag: { finishDraggingPanel(card.part, value: $0) },
                 place: { placement in editLayout { $0.place(card.part, at: placement, before: card.part) } },
@@ -298,6 +403,9 @@ struct RecordDetailView: View {
                 Panel(title: "Call summary", height: height) {
                     CallFacts(record: record, compact: compact).padding(8)
                 }
+            case .mergedRequest:
+                MergedRequestPanel(record: record, query: query, height: height,
+                                   compactHeader: compact && needsCompactBodyHeader)
             }
         }
         .id(part)
@@ -902,6 +1010,118 @@ private struct HeadersSection: View {
 
     static func text(_ headers: [HeaderField]) -> String {
         headers.map { "\($0.name): \($0.value)" }.joined(separator: "\n")
+    }
+}
+
+/// The Merged request panel of custom layouts: the request's body, headers and query parameters as switchable tabs.
+private struct MergedRequestPanel: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case body, headers, query
+        var id: Self { self }
+    }
+
+    let record: HTTPRecord
+    let query: [KeyValue]
+    /// A height set in a custom layout; otherwise each tab takes the height it needs.
+    var height: CGFloat?
+    /// In a narrow column the tabs and the body's formats become menus.
+    var compactHeader = false
+    /// The tab stays picked from one call to the next.
+    @AppStorage("mergedRequestTab") private var tab = Tab.body
+
+    var body: some View {
+        Panel(title: "Request", meta: compactHeader ? nil : meta, height: height) {
+            HStack(spacing: 6) {
+                // Before the tabs, so they stay put when Copy comes and goes.
+                if tab == .headers { headersCopyMenu }
+                if compactHeader {
+                    tabPicker.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        tabPicker.pigeonTabs()
+                        tabPicker.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+                    }
+                }
+            }
+        } content: {
+            switch tab {
+            case .body: requestBody
+            case .headers: headers
+            case .query: queryParameters
+            }
+        }
+    }
+
+    /// Its label stays as the accessibility label where the label is hidden.
+    private var tabPicker: Picker<Text, Tab, some View> {
+        Picker("Request part", selection: $tab) {
+            Text("Body").tag(Tab.body)
+            Text("Headers \(record.requestHeaders.count)").tag(Tab.headers)
+            Text("Query \(query.count)").tag(Tab.query)
+        }
+    }
+
+    private var meta: String {
+        switch tab {
+        case .body:
+            if record.requestBody.isEmpty { return "No body" }
+            if record.graphQLOperation != nil { return "GraphQL · \(Format.bytes(record.requestBody.count))" }
+            return RecordDetailView.meta(type: record.requestContentType, size: record.requestBody.count, extra: nil)
+        case .headers:
+            let received = hasReceivedHeaders ? " · \(record.responseHeaders.count) received" : ""
+            return "\(record.requestHeaders.count) sent" + received
+        case .query:
+            return "\(query.count) field\(query.count == 1 ? "" : "s")"
+        }
+    }
+
+    private var hasReceivedHeaders: Bool {
+        record.state == .completed || !record.responseHeaders.isEmpty
+    }
+
+    @ViewBuilder
+    private var requestBody: some View {
+        if record.requestBody.isEmpty {
+            TreeLine(key: "body", value: "none").padding(.horizontal, 12).padding(.vertical, 8)
+        } else {
+            BodyView(data: record.requestBody, contentType: record.requestContentType, totalSize: record.requestBody.count,
+                     compactHeader: compactHeader)
+                .equatable()
+                // A set height leaves room for the panel's title bar; the body scrolls inside.
+                .frame(height: height.map { max(80, $0 - 35) } ?? RecordDetailView.bodyHeight(record.requestBody) + 34)
+        }
+    }
+
+    private var headers: some View {
+        // Received headers stay here too, so this layout leaves none out.
+        VStack(alignment: .leading, spacing: 12) {
+            HeadersBlock(title: "Sent", headers: record.requestHeaders)
+            if hasReceivedHeaders { HeadersBlock(title: "Received", headers: record.responseHeaders) }
+        }
+        .padding(12)
+    }
+
+    @ViewBuilder
+    private var queryParameters: some View {
+        if query.isEmpty {
+            PanelNote("No query parameters")
+        } else {
+            KeyValueTable(rows: query, maxNameWidth: 200).padding(8)
+        }
+    }
+
+    private var headersCopyMenu: some View {
+        Menu {
+            Button("Copy Sent Headers") { Clipboard.copy(HeadersSection.text(record.requestHeaders)) }
+                .disabled(record.requestHeaders.isEmpty)
+            Button("Copy Received Headers") { Clipboard.copy(HeadersSection.text(record.responseHeaders)) }
+                .disabled(record.responseHeaders.isEmpty)
+        } label: {
+            CopyLabel()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 }
 
