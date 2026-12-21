@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.4.0: Custom detail layouts, JWT decoder and in-place overrides
+
+### What changed for people using the app
+
+- **Custom layouts for call details.** Arrange the parts of a call's details (Response, Request, Query
+  parameters, Headers, Timing, Summary) inline, drag the split between two columns, and merge the request's
+  body, headers and query parameters into one tabbed panel.
+- **JWT decoder.** A new screen decodes tokens, and calls that carry a token get a Decode tag.
+- **Live token expiry.** Bearer tokens in a call's headers show how long they have left.
+- **Overrides in place.** Edit and toggle an override from a call's details, and see overrides in the call list.
+- **Traffic by URL path.** Calls can be grouped into folders by path, with animated expand and collapse.
+- **Liquid Glass.** Traffic controls, pickers and filter toggles use the new look, with a live Apple TV
+  profile state in Setup.
+- **HTTPS pass-through.** This Mac's HTTPS passes through untouched when capture is off, and Pigeon warns
+  before you quit while capture is on.
+- **Fixes.** An editor crash when editing an override in place, picker compatibility, sidebar badges, and
+  gaps between side-by-side detail cards.
+
 ## 0.3.0: New layout, filters and export
 
 This release gives Pigeon a new layout and a light and dark theme in the icon's colours: ivory, ash and white. It adds a filter
