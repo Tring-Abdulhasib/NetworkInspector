@@ -8,13 +8,7 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what changed in each release.
 
 ## Run it
 
-Open `NetworkInspector.xcodeproj` in Xcode and press **Run (`⌘R`)** (or **Test (`⌘U`)**).
-
-Or build an app bundle from the command line:
-
-```bash
-Scripts/build-app.sh && open build/Pigeon.app
-```
+Open `NetworkInspector.xcodeproj` in Xcode and press **Run (`⌘R`)** (Debug build). Don't build a DMG for local work.
 
 Or run the test suite from the command line:
 
@@ -23,6 +17,14 @@ xcodebuild -project NetworkInspector.xcodeproj -scheme NetworkInspector test
 ```
 
 The proxy listens on port 9090 on every network interface. Closing the window quits the app.
+
+## Releasing
+
+1. Add a `## x.y.z: Title` section to `RELEASE_NOTES.md` and merge everything to `main`.
+2. Run `Scripts/release.sh x.y.z` (add `--draft` to review on GitHub first).
+
+It bumps the version, builds the universal DMG (`Scripts/build-dmg.sh`), tags `vx.y.z`, pushes, and creates a
+GitHub release with the DMG, its SHA-256 and the notes attached. It prints the release link. Needs `gh auth login` once.
 
 ## Connecting devices
 
