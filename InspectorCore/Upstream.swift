@@ -79,11 +79,7 @@ final class Upstream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         if let http = response as? HTTPURLResponse {
-            let headers = http.allHeaderFields.compactMap { key, value -> HeaderField? in
-                guard let name = key as? String else { return nil }
-                return HeaderField(name: name, value: "\(value)")
-            }
-            callbacks(for: dataTask)?.onResponse(http.statusCode, headers)
+            callbacks(for: dataTask)?.onResponse(http.statusCode, HeaderField.responseHeaders(of: http))
         }
         completionHandler(.allow)
     }

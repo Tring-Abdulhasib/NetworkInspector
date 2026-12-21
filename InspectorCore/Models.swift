@@ -1,5 +1,52 @@
 import Foundation
 
+public extension HeaderField {
+    /// A URLSession response's headers, one field per header line.
+    ///
+    /// `allHeaderFields` joins repeated headers with commas. For most headers that means the same thing, but
+    /// not for `Set-Cookie`: a client reads one `Set-Cookie` line as one cookie, so passing the joined value
+    /// on keeps only the first cookie (with attributes from the others) and silently drops the rest. That
+    /// logged people out of sites such as ChatGPT and Slack while their traffic went through the proxy.
+    static func responseHeaders(of response: HTTPURLResponse) -> [HeaderField] {
+        response.allHeaderFields.flatMap { key, value -> [HeaderField] in
+            guard let name = key as? String else { return [] }
+            let text = "\(value)"
+            guard name.caseInsensitiveCompare("Set-Cookie") == .orderedSame else {
+                return [HeaderField(name: name, value: text)]
+            }
+            return splitSetCookie(text).map { HeaderField(name: name, value: $0) }
+        }
+    }
+
+    /// Splits a comma-joined `Set-Cookie` value back into one value per cookie.
+    ///
+    /// A comma starts a new cookie only when `name=` follows it. Commas inside a cookie, such as the one in
+    /// `Expires=Wed, 21 Dec 2027 10:00:00 GMT`, are followed by something else, and quoted values are skipped.
+    static func splitSetCookie(_ joined: String) -> [String] {
+        let characters = Array(joined)
+        var cookies: [String] = []
+        var start = 0
+        var inQuotes = false
+
+        func startsCookie(at index: Int) -> Bool {
+            var i = index
+            while i < characters.count, characters[i] == " " || characters[i] == "\t" { i += 1 }
+            let nameStart = i
+            while i < characters.count, !"=;, \t\"".contains(characters[i]) { i += 1 }
+            return i > nameStart && i < characters.count && characters[i] == "="
+        }
+
+        for (index, character) in characters.enumerated() {
+            if character == "\"" { inQuotes.toggle() }
+            guard character == ",", !inQuotes, startsCookie(at: index + 1) else { continue }
+            cookies.append(String(characters[start..<index]))
+            start = index + 1
+        }
+        cookies.append(String(characters[start...]))
+        return cookies.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+}
+
 public struct HeaderField: Codable, Hashable, Sendable {
     public var name: String
     public var value: String

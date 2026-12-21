@@ -61,10 +61,7 @@ public final class RequestSender: @unchecked Sendable {
         do {
             let (data, response) = try await session.data(for: urlRequest, delegate: request.followRedirects ? nil : NoRedirects())
             guard let http = response as? HTTPURLResponse else { throw SendError.failed("The server didn't answer with HTTP.") }
-            let headers = http.allHeaderFields.compactMap { key, value -> HeaderField? in
-                guard let name = key as? String else { return nil }
-                return HeaderField(name: name, value: "\(value)")
-            }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+            let headers = HeaderField.responseHeaders(of: http).sorted { $0.name.lowercased() < $1.name.lowercased() }
             return ComposedResponse(statusCode: http.statusCode, headers: headers, body: data,
                                     duration: Date().timeIntervalSince(start), finalURL: http.url)
         } catch let error as SendError {

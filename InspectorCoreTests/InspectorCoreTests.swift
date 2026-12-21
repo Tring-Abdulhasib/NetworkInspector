@@ -1443,6 +1443,40 @@ final class UpstreamTests: XCTestCase {
     }
 }
 
+/// Regression: URLSession joins repeated Set-Cookie headers with commas. Passed on as one line, clients kept
+/// only the first cookie, which dropped ChatGPT's session token and Slack's device-bound cookie.
+final class SetCookieSplittingTests: XCTestCase {
+    func testJoinedCookiesSplitIntoOneHeaderEach() {
+        let joined = "session=abc123; Path=/; HttpOnly, csrf=xyz789; Path=/; Expires=Wed, 21 Dec 2027 10:00:00 GMT, refresh=r0t4t3; Path=/; Secure; SameSite=Lax"
+        XCTAssertEqual(HeaderField.splitSetCookie(joined), [
+            "session=abc123; Path=/; HttpOnly",
+            "csrf=xyz789; Path=/; Expires=Wed, 21 Dec 2027 10:00:00 GMT",
+            "refresh=r0t4t3; Path=/; Secure; SameSite=Lax",
+        ])
+    }
+
+    func testCommaInsideExpiresOrQuotesDoesNotSplit() {
+        XCTAssertEqual(HeaderField.splitSetCookie("a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+                       ["a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT"])
+        XCTAssertEqual(HeaderField.splitSetCookie("a=\"x, y=z\"; Path=/"), ["a=\"x, y=z\"; Path=/"])
+    }
+
+    func testResponseHeadersGiveOneFieldPerCookieAndLeaveOtherHeadersAlone() throws {
+        let url = try XCTUnwrap(URL(string: "https://chatgpt.com/"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
+            "Set-Cookie": "__Secure-next-auth.session-token.0=part0; Path=/; Secure; HttpOnly, __Secure-next-auth.session-token.1=part1; Path=/; Secure; HttpOnly, oai-client-session-epoch=1; Path=/",
+            "Vary": "Accept-Encoding, Origin",
+        ]))
+        let headers = HeaderField.responseHeaders(of: response)
+        XCTAssertEqual(headers.filter { $0.name.lowercased() == "set-cookie" }.map(\.value), [
+            "__Secure-next-auth.session-token.0=part0; Path=/; Secure; HttpOnly",
+            "__Secure-next-auth.session-token.1=part1; Path=/; Secure; HttpOnly",
+            "oai-client-session-epoch=1; Path=/",
+        ])
+        XCTAssertEqual(headers.filter { $0.name == "Vary" }.map(\.value), ["Accept-Encoding, Origin"])
+    }
+}
+
 final class UpgradeDetectionTests: XCTestCase {
     func testWebSocketUpgradeIsDetected() {
         var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/socket")
