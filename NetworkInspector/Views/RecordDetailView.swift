@@ -3,73 +3,169 @@ import CodeEditor
 import InspectorCore
 import SwiftUI
 
-/// One call as a document, as in mockup D: a bar to jump between its parts, the status and a title, a
-/// sentence and four facts, then the response, request, query, headers and timing, then the actions.
+/// The call header and actions, followed by panels in the active detail layout.
 struct RecordDetailView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let record: HTTPRecord
     /// The response being edited in place, until Override saves it or Cancel drops it. Kept non-optional:
     /// a binding unwrapped from an optional crashes when the editor closes and sets it to nil.
     @State private var overrideDraft = OverrideDraft(statusCode: 200, body: "")
     @State private var isEditingOverride = false
+    @State private var layoutToEdit: TrafficDetailLayout?
+    @State private var viewportSize = CGSize.zero
+    @State private var editorFrames: [Part: CGRect] = [:]
+    @State private var drag: PanelDrag?
 
-    enum Part: String, CaseIterable, Identifiable {
-        case response = "Response"
-        case request = "Request"
-        case query = "Query parameters"
-        case headers = "Headers"
-        case timing = "Timing"
-        var id: String { rawValue }
+    typealias Part = TrafficDetailLayout.Part
+    private static let panelInset: CGFloat = 18
+    private static let panelSpacing: CGFloat = 12
+    private var needsCompactBodyHeader: Bool {
+        (viewportSize.width - 2 * Self.panelInset - Self.panelSpacing) / 2 < 480
+    }
+
+    private struct PanelDrag {
+        let part: Part
+        let placement: TrafficDetailLayout.Placement
+        let anchor: Part?
+        let grabOffset: CGFloat
+        let top: CGFloat
     }
 
     var body: some View {
         let query = FormEncoding.queryParameters(of: record.url)
         let parts = parts(query: query)
+        let available = Set(parts + [.summary])
+        let custom = layoutToEdit ?? model.customDetailLayout
+        let jumpParts = custom?.cards.map(\.part).filter { available.contains($0) } ?? parts
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                JumpBar(record: record, parts: parts) { part in
-                    withAnimation(.snappy) { proxy.scrollTo(part, anchor: .top) }
+                if let draft = layoutToEdit {
+                    editingBar(for: draft)
+                } else {
+                    JumpBar(record: record, parts: jumpParts, edit: { layoutToEdit = $0 }) { part in
+                        withAnimation(.snappy) { proxy.scrollTo(part, anchor: .top) }
+                    }
                 }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: Self.panelSpacing) {
                         CallTitle(record: record)
                             .id(record.id)
-                        CallActions(record: record, isEditing: isEditingOverride) { startEditingOverride() }
-                        if model.detailLayout == .sideBySide {
-                            HStack(alignment: .top, spacing: 12) {
-                                ForEach(0..<2) { column in
-                                    let columnParts = stride(from: column, to: parts.count, by: 2).map { parts[$0] }
-                                    VStack(alignment: .leading, spacing: 12) {
-                                        ForEach(columnParts) { part in section(part, query: query) }
-                                    }
-                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
+                        CallActions(record: record, isEditing: isEditingOverride,
+                                    showsResponse: custom?.includes(.response) ?? true) { startEditingOverride() }
+                            .disabled(layoutToEdit != nil)
+                        if let custom {
+                            customPanels(custom, available: available, query: query)
                         } else {
-                            ForEach(parts) { part in section(part, query: query) }
+                            builtInPanels(parts, query: query)
+                            CallFacts(record: record)
                         }
-                        CallFacts(record: record)
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, Self.panelInset)
                     .padding(.top, 14)
                     .padding(.bottom, 22)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(Theme.bg)
+                .coordinateSpace(name: DetailEditorSpace.viewport)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
+                .onPreferenceChange(DetailEditorFrames.self) { editorFrames = $0 }
+                .overlay(alignment: .topLeading) { dragPreview(query: query, available: available) }
             }
             .onChange(of: record.id) {
                 if model.inlineOverrideRequest != record.id { isEditingOverride = false }
             }
+            .onChange(of: model.showsDetailResponse) { _, visible in
+                if !visible { isEditingOverride = false }
+            }
             .onChange(of: model.inlineOverrideRequest, initial: true) {
                 guard model.inlineOverrideRequest == record.id else { return }
                 model.inlineOverrideRequest = nil
+                guard model.showsDetailResponse, layoutToEdit == nil else { return }
                 startEditingOverride()
                 withAnimation(.snappy) { proxy.scrollTo(Part.response, anchor: .top) }
             }
         }
     }
 
+    private func editingBar(for draft: TrafficDetailLayout) -> some View {
+        let exists = model.customDetailLayouts.contains { $0.id == draft.id }
+        let name = Binding(get: { layoutToEdit?.name ?? "" }, set: { layoutToEdit?.name = $0 })
+        return DetailLayoutEditingBar(
+            name: name,
+            available: Part.allCases.filter { !draft.includes($0) },
+            add: { part in editLayout { $0.place(part, at: .full) } },
+            cancel: closeLayoutEditor,
+            save: {
+                guard var layout = layoutToEdit else { return }
+                layout.name = layout.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !layout.name.isEmpty else { return }
+                model.saveDetailLayout(layout)
+                closeLayoutEditor()
+            },
+            delete: exists ? {
+                model.deleteDetailLayout(draft.id)
+                closeLayoutEditor()
+            } : nil
+        )
+    }
+
+    private func closeLayoutEditor() {
+        drag = nil
+        layoutToEdit = nil
+    }
+
+    private func editLayout(_ change: (inout TrafficDetailLayout) -> Void) {
+        guard var draft = layoutToEdit else { return }
+        change(&draft)
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { layoutToEdit = draft }
+    }
+
+    private func dragPanel(_ part: Part, value: DragGesture.Value) {
+        guard let draft = layoutToEdit, let frame = editorFrames[part], viewportSize.width > 0 else { return }
+        let paneWidth = max(1, viewportSize.width - 2 * Self.panelInset)
+        let placement = TrafficDetailLayout.Placement.snap(at: (value.location.x - Self.panelInset) / paneWidth)
+        let anchor = abs(value.translation.height) < 10
+            ? part
+            : draft.insertionAnchor(at: value.location.y, for: placement, frames: editorFrames)
+        let grabOffset = drag?.grabOffset ?? value.startLocation.y - frame.minY
+        drag = PanelDrag(part: part, placement: placement, anchor: anchor,
+                         grabOffset: grabOffset, top: value.location.y - grabOffset)
+    }
+
+    private func finishDraggingPanel(_ part: Part, value: DragGesture.Value) {
+        defer { drag = nil }
+        guard CGRect(origin: .zero, size: viewportSize).contains(value.location) else { return }
+        dragPanel(part, value: value)
+        guard let drag else { return }
+        editLayout { $0.place(drag.part, at: drag.placement, before: drag.anchor) }
+    }
+
+    @ViewBuilder
+    private func dragPreview(query: [KeyValue], available: Set<Part>) -> some View {
+        if let drag, let card = layoutToEdit?.cards.first(where: { $0.part == drag.part }) {
+            GeometryReader { geometry in
+                let full = max(1, geometry.size.width - 2 * Self.panelInset)
+                let half = max(1, (full - Self.panelSpacing) / 2)
+                let width = drag.placement == .full ? full : half
+                let left = drag.placement == .right ? Self.panelInset + half + Self.panelSpacing : Self.panelInset
+                panelContent(card.part, query: query, available: available,
+                             height: card.height.map { CGFloat($0) }, compact: drag.placement != .full)
+                    .frame(width: width, alignment: .leading)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.accent, lineWidth: 1.5))
+                    .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
+                    .offset(x: left, y: drag.top)
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: drag.placement)
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
     private func startEditingOverride() {
+        guard model.showsDetailResponse else { return }
         if let rule = model.overrideRule(for: record) {
             overrideDraft = OverrideDraft(ruleID: rule.id, ruleName: rule.name,
                                           statusCode: rule.statusCode, body: rule.body)
@@ -82,28 +178,125 @@ struct RecordDetailView: View {
 
     private func parts(query: [KeyValue]) -> [Part] {
         if case .tunneled = record.state { return [.response, .headers, .timing] }
-        return Part.allCases.filter { $0 != .query || !query.isEmpty }
+        return [.response, .request, .query, .headers, .timing].filter { $0 != .query || !query.isEmpty }
     }
 
     @ViewBuilder
-    private func section(_ part: Part, query: [KeyValue]) -> some View {
+    private func builtInPanels(_ parts: [Part], query: [KeyValue]) -> some View {
+        if model.detailLayout == .sideBySide {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(0..<2) { column in
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(stride(from: column, to: parts.count, by: 2).map { parts[$0] }) {
+                            section($0, query: query)
+                        }
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        } else {
+            ForEach(parts) { section($0, query: query) }
+        }
+    }
+
+    @ViewBuilder
+    private func customPanels(_ layout: TrafficDetailLayout, available: Set<Part>, query: [KeyValue]) -> some View {
+        // The inline editor needs the full pane while the override is being edited.
+        var displayLayout: TrafficDetailLayout {
+            var display = layout
+            if isEditingOverride && layoutToEdit == nil && display.includes(.response) {
+                display.place(.response, at: .full, before: .response)
+            }
+            return display
+        }
+        let sections = layoutToEdit == nil ? displayLayout.sections(showing: available) : displayLayout.sections()
+        if sections.isEmpty {
+            Text("No panels from this layout are available for this call.")
+                .font(.callout)
+                .foregroundStyle(Theme.text2)
+        }
+        ForEach(sections) { group in
+            if (layoutToEdit != nil || viewportSize.width >= 620) && !group.isFullWidth {
+                HStack(alignment: .top, spacing: Self.panelSpacing) {
+                    customColumn(group.cards.filter { $0.placement == .left }, query: query, available: available)
+                    customColumn(group.cards.filter { $0.placement == .right }, query: query, available: available)
+                }
+            } else {
+                ForEach(group.cards) { card in
+                    customCard(card, query: query, available: available, compact: false)
+                }
+            }
+        }
+    }
+
+    private func customColumn(_ cards: [TrafficDetailLayout.Card], query: [KeyValue], available: Set<Part>) -> some View {
+        VStack(alignment: .leading, spacing: Self.panelSpacing) {
+            ForEach(cards) { card in
+                customCard(card, query: query, available: available, compact: true)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func customCard(_ card: TrafficDetailLayout.Card, query: [KeyValue], available: Set<Part>, compact: Bool) -> some View {
+        if layoutToEdit != nil {
+            EditableDetailPanel(
+                card: card,
+                dragged: drag?.part == card.part,
+                destination: drag?.anchor == card.part && drag?.part != card.part,
+                onDrag: { dragPanel(card.part, value: $0) },
+                finishDrag: { finishDraggingPanel(card.part, value: $0) },
+                place: { placement in editLayout { $0.place(card.part, at: placement, before: card.part) } },
+                move: { toTop in
+                    let anchor = toTop ? layoutToEdit?.cards.first?.part : nil
+                    editLayout { $0.place(card.part, at: card.placement, before: anchor) }
+                },
+                resize: { height in layoutToEdit?.resize(card.part, height: height) },
+                remove: { editLayout { $0.remove(card.part) } }
+            ) { height in
+                panelContent(card.part, query: query, available: available, height: height, compact: compact)
+            }
+        } else {
+            section(card.part, query: query, height: card.height.map { CGFloat($0) }, compact: compact)
+        }
+    }
+
+    @ViewBuilder
+    private func panelContent(_ part: Part, query: [KeyValue], available: Set<Part>,
+                              height: CGFloat?, compact: Bool) -> some View {
+        if available.contains(part) {
+            section(part, query: query, height: height, compact: compact)
+        } else {
+            Panel(title: part.title, height: height) {
+                PanelNote("Unavailable for this call")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ part: Part, query: [KeyValue], height: CGFloat? = nil, compact: Bool = false) -> some View {
         Group {
             switch part {
             case .response:
-                if isEditingOverride {
+                if isEditingOverride && layoutToEdit == nil {
                     InlineOverrideEditor(record: record, draft: $overrideDraft) { isEditingOverride = false }
                 } else {
-                    responseSection
+                    responseSection(height: height, compact: compact)
                 }
-            case .request: requestSection
+            case .request: requestSection(height: height, compact: compact)
             case .query:
-                Panel(title: "Query parameters", meta: "\(query.count) field\(query.count == 1 ? "" : "s")") {
-                    KeyValueTable(rows: query, maxNameWidth: 200).padding(8)
+                Panel(title: "Query parameters", meta: "\(query.count) field\(query.count == 1 ? "" : "s")", height: height) {
+                    KeyValueTable(rows: query, maxNameWidth: compact ? 110 : 200).padding(8)
                 }
-            case .headers: HeadersSection(record: record)
+            case .headers: HeadersSection(record: record, height: height)
             case .timing:
-                Panel(title: "Timing", meta: record.duration.map { Format.milliseconds($0) }) {
+                Panel(title: "Timing", meta: record.duration.map { Format.milliseconds($0) }, height: height) {
                     TimingBars(record: record)
+                }
+            case .summary:
+                Panel(title: "Call summary", height: height) {
+                    CallFacts(record: record, compact: compact).padding(8)
                 }
             }
         }
@@ -111,17 +304,18 @@ struct RecordDetailView: View {
     }
 
     @ViewBuilder
-    private var responseSection: some View {
+    private func responseSection(height: CGFloat?, compact: Bool) -> some View {
         switch record.state {
         case .completed:
             BodyView(data: record.responseBody, contentType: record.responseContentType, totalSize: record.responseSize,
                      title: "Response", meta: Self.meta(type: record.responseContentType, size: record.responseSize,
-                                                        extra: record.overrideName == nil ? nil : "mocked"))
+                                                        extra: record.overrideName == nil ? nil : "mocked"),
+                     compactHeader: compact && needsCompactBodyHeader)
                 .equatable()
-                .frame(height: Self.bodyHeight(record.responseBody) + 34)
+                .frame(height: height ?? Self.bodyHeight(record.responseBody) + 34)
                 .panelFrame()
         case .tunneled(let reason):
-            Panel(title: "Tunnel", meta: "Not decrypted") {
+            Panel(title: "Tunnel", meta: "Not decrypted", height: height) {
                 VStack(alignment: .leading, spacing: 4) {
                     TreeLine(key: "host", value: "\"\(record.host):\(record.url.port ?? 443)\"")
                     TreeLine(key: "reason", value: "\"\(reason)\"")
@@ -130,24 +324,25 @@ struct RecordDetailView: View {
                 .padding(.vertical, 8)
             }
         default:
-            Panel(title: "Response", meta: record.state == .pending ? "Waiting" : "None") {
+            Panel(title: "Response", meta: record.state == .pending ? "Waiting" : "None", height: height) {
                 PanelNote(stateMessage, color: record.state == .pending ? Theme.text2 : Theme.bad)
             }
         }
     }
 
     @ViewBuilder
-    private var requestSection: some View {
+    private func requestSection(height: CGFloat?, compact: Bool) -> some View {
         if record.requestBody.isEmpty {
-            Panel(title: "Request", meta: "No body") {
+            Panel(title: "Request", meta: "No body", height: height) {
                 TreeLine(key: "body", value: "none").padding(.horizontal, 12).padding(.vertical, 8)
             }
         } else {
             BodyView(data: record.requestBody, contentType: record.requestContentType, totalSize: record.requestBody.count,
                      title: "Request", meta: record.graphQLOperation != nil ? "GraphQL · \(Format.bytes(record.requestBody.count))"
-                        : Self.meta(type: record.requestContentType, size: record.requestBody.count, extra: nil))
+                        : Self.meta(type: record.requestContentType, size: record.requestBody.count, extra: nil),
+                     compactHeader: compact && needsCompactBodyHeader)
                 .equatable()
-                .frame(height: Self.bodyHeight(record.requestBody) + 34)
+                .frame(height: height ?? Self.bodyHeight(record.requestBody) + 34)
                 .panelFrame()
         }
     }
@@ -181,17 +376,34 @@ extension View {
     }
 }
 
-/// The sticky bar at the top of the details: a chip for each part, and the stacked / side-by-side switch.
+/// The sticky panel shortcuts and layout menu above call details.
 private struct JumpBar: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
     let parts: [RecordDetailView.Part]
+    let edit: (TrafficDetailLayout) -> Void
     let jump: (RecordDetailView.Part) -> Void
 
     var body: some View {
         HStack(spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                jumpButtons.fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { jumpButtons }
+                    .scrollIndicators(.hidden)
+            }
+            Spacer(minLength: 8)
+            layoutMenu
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Theme.bg)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    private var jumpButtons: some View {
+        HStack(spacing: 4) {
             ForEach(parts) { part in
-                Button(part == .response && record.state.isTunneled ? "Tunnel" : part.rawValue) { jump(part) }
+                Button(part == .response && record.state.isTunneled ? "Tunnel" : part.title) { jump(part) }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text2)
@@ -200,18 +412,58 @@ private struct JumpBar: View {
                     .background(Theme.field, in: Capsule())
                     .contentShape(Capsule())
             }
-            Spacer(minLength: 8)
-            Button(model.detailLayout == .sideBySide ? "Stacked" : "Side by side") {
-                model.detailLayout = model.detailLayout == .sideBySide ? .stacked : .sideBySide
-            }
-            .buttonStyle(HeaderButtonStyle(height: 24))
-            .foregroundStyle(Theme.text2)
-            .help("Show the parts in one column, or two side by side")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 8)
-        .background(Theme.bg)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    private var layoutMenu: some View {
+        let custom = model.customDetailLayout
+        return Menu {
+            ForEach(AppModel.DetailLayout.allCases, id: \.self) { layout in
+                Button {
+                    model.selectDetailLayout(layout)
+                } label: {
+                    layoutLabel(layout.title, selected: custom == nil && model.detailLayout == layout)
+                }
+            }
+            if !model.customDetailLayouts.isEmpty {
+                Divider()
+                ForEach(model.customDetailLayouts) { layout in
+                    Button {
+                        model.selectCustomDetailLayout(layout.id)
+                    } label: {
+                        layoutLabel(layout.name, selected: custom?.id == layout.id)
+                    }
+                }
+            }
+            Divider()
+            Button("New Custom Layout…") { edit(model.newDetailLayout()) }
+            if let custom {
+                Button("Edit Current Layout…") { edit(custom) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(custom?.name ?? model.detailLayout.title)
+                    .lineLimit(1)
+                    .frame(maxWidth: 150)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .font(.system(size: 11.5))
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line2))
+            .pigeonGlass(in: RoundedRectangle(cornerRadius: 6), fallback: Theme.card, interactive: true)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Detail layout")
+        .accessibilityValue(custom?.name ?? model.detailLayout.title)
+    }
+
+    @ViewBuilder
+    private func layoutLabel(_ title: String, selected: Bool) -> some View {
+        if selected { Label(title, systemImage: "checkmark") }
+        else { Text(title) }
     }
 }
 
@@ -351,21 +603,39 @@ private struct CallTitle: View {
 private struct CallFacts: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
+    var compact = false
 
     var body: some View {
         let stats = model.endpointStats(for: record)
         let failedNote = stats.failures > 0 ? "\(stats.failures) failed" : "all OK"
-        HStack(spacing: 8) {
-            Fact(title: "Duration", value: record.duration.map { Format.milliseconds($0) } ?? "—", note: timingNote)
-            Fact(title: "Size", value: record.state == .completed ? Format.bytes(record.responseSize) : "—",
-                 note: record.requestBody.isEmpty ? "No request body" : "Request body \(Format.bytes(record.requestBody.count))")
-            Fact(title: "Override",
-                 value: record.overrideName == nil ? "None" : "Mocked \(record.statusCode.map(String.init) ?? "")",
-                 note: record.overrideName.map { "Answered by the override “\($0)”" } ?? "Answered by the real server",
-                 color: record.overrideName == nil ? Theme.text2 : Theme.warn)
-            Fact(title: "Same endpoint today", value: "\(stats.count)× · \(failedNote)",
-                 note: stats.p50.map { "p50 \(Format.milliseconds($0))" } ?? "",
-                 color: stats.failures > 0 ? Theme.bad : Theme.ok)
+        let duration = Fact(title: "Duration", value: record.duration.map { Format.milliseconds($0) } ?? "—", note: timingNote)
+        let size = Fact(title: "Size", value: record.state == .completed ? Format.bytes(record.responseSize) : "—",
+                        note: record.requestBody.isEmpty ? "No request body" : "Request body \(Format.bytes(record.requestBody.count))")
+        let overrideFact = Fact(title: "Override",
+                                value: record.overrideName == nil ? "None" : "Mocked \(record.statusCode.map(String.init) ?? "")",
+                                note: record.overrideName.map { "Answered by the override “\($0)”" } ?? "Answered by the real server",
+                                color: record.overrideName == nil ? Theme.text2 : Theme.warn)
+        let endpoint = Fact(title: "Same endpoint today", value: "\(stats.count)× · \(failedNote)",
+                            note: stats.p50.map { "p50 \(Format.milliseconds($0))" } ?? "",
+                            color: stats.failures > 0 ? Theme.bad : Theme.ok)
+        if compact {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    duration
+                    size
+                }
+                HStack(spacing: 8) {
+                    overrideFact
+                    endpoint
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                duration
+                size
+                overrideFact
+                endpoint
+            }
         }
     }
 
@@ -401,6 +671,7 @@ private struct CallActions: View {
     @Environment(AppModel.self) private var model
     let record: HTTPRecord
     let isEditing: Bool
+    let showsResponse: Bool
     let editOverride: () -> Void
     @State private var copied = false
 
@@ -409,17 +680,19 @@ private struct CallActions: View {
             Button("Open in Composer") { model.openInComposer(record) }
                 .buttonStyle(.actionProminent)
                 .help("Edit and resend this call")
-            if let rule = model.overrideRule(for: record) {
-                OverrideSwitch(rule: rule)
-                Button("Edit override") { editOverride() }
-                    .buttonStyle(.action)
-                    .disabled(isEditing)
-                    .help("Edit the response of “\(rule.name)” here")
-            } else {
-                Button("Override response") { editOverride() }
-                    .buttonStyle(.action)
-                    .disabled(record.state != .completed || isEditing)
-                    .help("Edit this response here, then click Override to answer matching calls with it")
+            if showsResponse {
+                if let rule = model.overrideRule(for: record) {
+                    OverrideSwitch(rule: rule)
+                    Button("Edit override") { editOverride() }
+                        .buttonStyle(.action)
+                        .disabled(isEditing)
+                        .help("Edit the response of “\(rule.name)” here")
+                } else {
+                    Button("Override response") { editOverride() }
+                        .buttonStyle(.action)
+                        .disabled(record.state != .completed || isEditing)
+                        .help("Edit this response here, then click Override to answer matching calls with it")
+                }
             }
             Button(copied ? "Copied" : "Copy cURL") {
                 Clipboard.copy(record.curlCommand)
@@ -600,11 +873,13 @@ private struct TreeLine: View {
 /// Sent and received headers, each with a Copy button.
 private struct HeadersSection: View {
     let record: HTTPRecord
+    var height: CGFloat? = nil
 
     var body: some View {
         let received = record.state == .completed || !record.responseHeaders.isEmpty
         Panel(title: "Headers",
-              meta: "\(record.requestHeaders.count) sent" + (received ? " · \(record.responseHeaders.count) received" : "")) {
+              meta: "\(record.requestHeaders.count) sent" + (received ? " · \(record.responseHeaders.count) received" : ""),
+              height: height) {
             Menu {
                 Button("Copy Sent Headers") { Clipboard.copy(Self.text(record.requestHeaders)) }
                     .disabled(record.requestHeaders.isEmpty)
@@ -828,6 +1103,7 @@ struct BodyView: View, Equatable {
     /// With a title, the view draws a panel's title bar: title, meta, field filter, formats and Copy.
     var title: String?
     var meta: String?
+    var compactHeader = false
     @State private var fieldFilter = ""
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("preferredBodyFormat") private var preferredFormat = ""
@@ -861,7 +1137,8 @@ struct BodyView: View, Equatable {
         lhs.contentType == rhs.contentType &&
         lhs.totalSize == rhs.totalSize &&
         lhs.title == rhs.title &&
-        lhs.meta == rhs.meta
+        lhs.meta == rhs.meta &&
+        lhs.compactHeader == rhs.compactHeader
     }
 
     private var currentInputKey: BodyInputKey {
@@ -940,7 +1217,10 @@ struct BodyView: View, Equatable {
         VStack(alignment: .leading, spacing: title == nil ? 8 : 6) {
             HStack(spacing: 6) {
                 if let title {
-                    Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: compactHeader, vertical: false)
                     if let meta { Text(meta).font(.system(size: 11.5)).foregroundStyle(Theme.text2).lineLimit(1) }
                 }
                 Spacer(minLength: 6)
@@ -967,11 +1247,15 @@ struct BodyView: View, Equatable {
                             Text(format.rawValue).tag(format)
                         }
                     }
-                    ViewThatFits(in: .horizontal) {
-                        picker.pigeonTabs()
+                    if compactHeader {
                         picker.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            picker.pigeonTabs()
+                            picker.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+                        }
+                        .layoutPriority(1)
                     }
-                    .layoutPriority(1)
                 }
                 if let activeContent, !activeContent.data.isEmpty {
                     CopyMenu(

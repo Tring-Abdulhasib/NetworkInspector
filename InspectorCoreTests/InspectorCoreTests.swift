@@ -3,6 +3,91 @@ import NIOHTTP1
 import XCTest
 @testable import InspectorCore
 
+final class TrafficDetailLayoutTests: XCTestCase {
+    func testFullWidthCardsSeparateIndependentColumns() {
+        let layout = TrafficDetailLayout(name: "Inspection", cards: [
+            .init(.response), .init(.request, placement: .left), .init(.headers, placement: .right),
+            .init(.query, placement: .left), .init(.timing), .init(.summary, placement: .right)
+        ])
+
+        let sections = layout.sections()
+        XCTAssertEqual(sections.map { $0.cards.map(\.part) }, [[.response], [.request, .headers, .query], [.timing], [.summary]])
+        XCTAssertEqual(sections.map(\.isFullWidth), [true, false, true, false])
+        XCTAssertEqual(sections[1].cards.filter { $0.placement == .left }.map(\.part), [.request, .query])
+        XCTAssertEqual(sections[1].cards.filter { $0.placement == .right }.map(\.part), [.headers])
+    }
+
+    func testDroppingAResizedCardKeepsItsHeightAndMovesItBetweenWidths() {
+        var layout = TrafficDetailLayout(name: "Inspection", cards: [
+            .init(.response, height: 280), .init(.headers, placement: .right), .init(.timing)
+        ])
+
+        XCTAssertTrue(layout.place(.response, at: .left, before: .timing))
+        XCTAssertEqual(layout.cards.map(\.part), [.headers, .response, .timing])
+        XCTAssertEqual(layout.cards[1].placement, .left)
+        XCTAssertEqual(layout.cards[1].height, 280)
+
+        XCTAssertTrue(layout.place(.response, at: .full, before: .response))
+        XCTAssertEqual(layout.cards[1].placement, .full)
+        XCTAssertFalse(layout.place(.response, at: .right, before: .query))
+        XCTAssertEqual(layout.cards[1].placement, .full)
+    }
+
+    func testRemovingResponseAndFilteringUnavailablePanelsOnlyAffectsTheVisibleSections() {
+        var layout = TrafficDetailLayout(name: "Inspection", cards: [
+            .init(.response), .init(.query), .init(.headers, placement: .right)
+        ])
+
+        layout.remove(.response)
+        XCTAssertFalse(layout.includes(.response))
+        XCTAssertEqual(layout.sections(showing: [.headers, .timing]).map(\.id), [.headers])
+        XCTAssertTrue(layout.includes(.query))
+        XCTAssertTrue(layout.place(.response, at: .full, before: .query))
+        XCTAssertTrue(layout.includes(.response))
+        XCTAssertEqual(layout.cards.map(\.part), [.response, .query, .headers])
+    }
+
+    func testLayoutRoundTripKeepsIdentityAndClampsPaneHeight() throws {
+        var layout = TrafficDetailLayout(name: "Inspection", cards: [.init(.response), .init(.headers, placement: .right)])
+        layout.resize(.response, height: 1)
+        layout.resize(.headers, height: 2000)
+
+        let restored = try JSONDecoder().decode(TrafficDetailLayout.self, from: JSONEncoder().encode(layout))
+        XCTAssertEqual(restored, layout)
+        XCTAssertEqual(restored.cards.map(\.height), [120, 960])
+
+        layout.resize(.headers, height: nil)
+        XCTAssertNil(layout.cards[1].height)
+    }
+
+    func testWidthSnapsAtTheEdgesAndUsesFullWidthInTheCenter() {
+        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.1), .left)
+        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.3), .full)
+        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.7), .full)
+        XCTAssertEqual(TrafficDetailLayout.Placement.snap(at: 0.9), .right)
+    }
+
+    func testPointerPositionChoosesAnInsertionPointAcrossUnevenColumns() {
+        var layout = TrafficDetailLayout(name: "Inspection", cards: [
+            .init(.response), .init(.headers, placement: .left), .init(.query, placement: .right), .init(.timing)
+        ])
+        let frames: [TrafficDetailLayout.Part: CGRect] = [
+            .response: CGRect(x: 0, y: 0, width: 600, height: 100),
+            .headers: CGRect(x: 0, y: 112, width: 294, height: 188),
+            .query: CGRect(x: 306, y: 112, width: 294, height: 68),
+            .timing: CGRect(x: 0, y: 312, width: 600, height: 78)
+        ]
+
+        XCTAssertEqual(layout.insertionAnchor(at: 130, for: .right, frames: frames), .query)
+        XCTAssertEqual(layout.insertionAnchor(at: 180, for: .left, frames: frames), .headers)
+        XCTAssertEqual(layout.insertionAnchor(at: 180, for: .right, frames: frames), .timing)
+        XCTAssertNil(layout.insertionAnchor(at: 420, for: .full, frames: frames))
+
+        layout.remove(.query)
+        XCTAssertEqual(layout.insertionAnchor(at: 180, for: .right, frames: frames), .headers)
+    }
+}
+
 final class HeaderFieldTests: XCTestCase {
     func testBearerTokenExpiryReadsBase64URLAndFractionalSeconds() {
         let field = HeaderField(name: "AUTHORIZATION", value: "bEaReR  \(jwt(#"{"exp":1797602400.25,"note":"😿"}"#))")
