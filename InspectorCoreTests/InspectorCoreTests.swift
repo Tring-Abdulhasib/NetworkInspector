@@ -574,7 +574,7 @@ final class ProxyServerIntegrationTests: XCTestCase {
     func testServesSetupHostThroughTheProxy() async throws {
         let (data, response) = try await proxiedSession().data(from: URL(string: "http://inspector.setup/")!)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Install profile"))
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(#"href="/profile">Download profile"#))
     }
 
     func testEarlyHintsBeforeFinalResponseDoesNotCrash() async throws {
@@ -1517,10 +1517,18 @@ final class UpgradeDetectionTests: XCTestCase {
 }
 
 final class LocalPagesTests: XCTestCase {
-    private let pages = LocalPages(certificateDER: [1, 2, 3], certificatePEM: "pem", profile: { Data("profile".utf8) })
+    private func pages(profileIncludesWiFi: Bool = false) -> LocalPages {
+        LocalPages(
+            certificateDER: [1, 2, 3],
+            certificatePEM: "pem",
+            profile: { Data("profile".utf8) },
+            profileIncludesWiFi: { profileIncludesWiFi },
+            setupIconPNG: nil
+        )
+    }
 
     func testProfileIsServedInlineSoIOSOffersToInstallIt() {
-        let page = pages.response(for: "/tv")
+        let page = pages().response(for: "/tv")
         XCTAssertEqual(page.headers.first { $0.name == "Content-Type" }?.value, "application/x-apple-aspen-config")
         XCTAssertNil(page.headers.first { $0.name == "Content-Disposition" })
     }
@@ -1531,8 +1539,24 @@ final class LocalPagesTests: XCTestCase {
         XCTAssertEqual(LocalPages.nonSafariBrowser(chrome), "Chrome")
         XCTAssertNil(LocalPages.nonSafariBrowser(safari))
         XCTAssertNil(LocalPages.nonSafariBrowser(nil))
-        XCTAssertTrue(String(decoding: pages.response(for: "/", userAgent: chrome).body, as: UTF8.self).contains("Open this page in Safari"))
-        XCTAssertFalse(String(decoding: pages.response(for: "/", userAgent: safari).body, as: UTF8.self).contains("Open this page in Safari"))
+        let chromePage = String(decoding: pages().response(for: "/", userAgent: chrome).body, as: UTF8.self)
+        XCTAssertTrue(chromePage.contains("Open this page in Safari"))
+        XCTAssertTrue(chromePage.contains("disabled>Download profile"))
+        XCTAssertFalse(chromePage.contains(#"href="/profile""#))
+        let safariPage = String(decoding: pages().response(for: "/", userAgent: safari).body, as: UTF8.self)
+        XCTAssertFalse(safariPage.contains("Open this page in Safari"))
+        XCTAssertTrue(safariPage.contains(#"href="/profile">Download profile"#))
+        XCTAssertTrue(safariPage.contains("Profile Downloaded"))
+    }
+
+    func testSetupShowsManualProxyStepOnlyWithoutWiFiPayload() {
+        let manualPage = String(decoding: pages().response(for: "/iphone").body, as: UTF8.self)
+        XCTAssertTrue(manualPage.contains("Wi-Fi proxy setup is manual."))
+        XCTAssertTrue(manualPage.contains("Configure Wi-Fi proxy</h3>"))
+        XCTAssertTrue(manualPage.contains(#"href="/cert">Download certificate only"#))
+        let wifiPage = String(decoding: pages(profileIncludesWiFi: true).response(for: "/iphone").body, as: UTF8.self)
+        XCTAssertTrue(wifiPage.contains("sets up the Wi-Fi proxy."))
+        XCTAssertFalse(wifiPage.contains("Configure Wi-Fi proxy</h3>"))
     }
 }
 

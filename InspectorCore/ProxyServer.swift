@@ -33,6 +33,8 @@ public final class ProxyServer: @unchecked Sendable {
         certificateAuthority: CertificateAuthority,
         overrides: OverrideStore,
         profile: @escaping @Sendable () -> Data?,
+        profileIncludesWiFi: @escaping @Sendable () -> Bool = { false },
+        setupIconPNG: Data? = nil,
         onEvent: @escaping @Sendable (TrafficEvent) -> Void
     ) {
         self.certificateAuthority = certificateAuthority
@@ -40,7 +42,9 @@ public final class ProxyServer: @unchecked Sendable {
         self.localPages = LocalPages(
             certificateDER: certificateAuthority.der,
             certificatePEM: certificateAuthority.pem,
-            profile: profile
+            profile: profile,
+            profileIncludesWiFi: profileIncludesWiFi,
+            setupIconPNG: setupIconPNG
         )
         self.onEvent = onEvent
     }

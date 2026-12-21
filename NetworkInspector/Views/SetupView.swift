@@ -444,8 +444,8 @@ private struct DevicesSection: View {
             StepsRow(title: "Step-by-step for iPhone", steps: [
                 "Remove any old Charles or proxy profile for the same Wi-Fi first: Settings › General › VPN & Device Management.",
                 "Scan the QR code with the Camera. The page must open in Safari: other browsers only download the file.",
-                "Tap Install profile, then Allow.",
-                "Settings › General › VPN & Device Management: tap Pigeon and install it.",
+                "Tap Download profile, then Allow.",
+                "Open Settings, tap Profile Downloaded, then tap Install. If it’s missing, find Pigeon under General › VPN & Device Management.",
                 "Settings › General › About › Certificate Trust Settings: turn on the Pigeon certificate."
             ])
             PanelNote("The profile holds the certificate and the Wi-Fi network with this Mac as its proxy, like a profile made in Apple Configurator. It is served from this Mac on your local network, so nothing is uploaded anywhere.")

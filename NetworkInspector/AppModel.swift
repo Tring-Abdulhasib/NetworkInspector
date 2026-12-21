@@ -293,6 +293,8 @@ final class AppModel {
             certificateAuthority: certificateAuthority,
             overrides: overrideStore,
             profile: { snapshot.buildProfile(certificateDER: der) },
+            profileIncludesWiFi: { snapshot.settings?.canIncludeWiFi ?? false },
+            setupIconPNG: Self.setupIconPNG(),
             onEvent: { buffer.append($0) }
         )
         server.setExcludedHosts(excludedHostsText.components(separatedBy: .newlines))
@@ -1149,9 +1151,15 @@ final class AppModel {
 
     var profileURL: String { "http://\(proxyHost):\(port)/tv" }
 
-    /// The iPhone QR code opens a page with an Install button and steps, rather than the raw profile,
-    /// so it can tell people using a browser other than Safari to switch.
+    /// The iPhone QR code opens a download page with setup steps and guidance for other browsers.
     var iPhoneSetupURL: String { "http://\(proxyHost):\(port)/" }
+
+    private static func setupIconPNG() -> Data? {
+        guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+              let icon = NSImage(contentsOf: url) else { return nil }
+        return icon.representations.compactMap { $0 as? NSBitmapImageRep }
+            .first { $0.pixelsWide == 128 }?.representation(using: .png, properties: [:])
+    }
 
     /// True when a device downloaded the profile with an address the Mac no longer has.
     var profileIsStale: Bool {
