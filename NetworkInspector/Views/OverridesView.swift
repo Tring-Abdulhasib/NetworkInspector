@@ -16,6 +16,7 @@ struct OverridesView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Overrides").font(.system(size: 16, weight: .semibold))
                         Text(overridesSubtitle).font(.system(size: 11)).foregroundStyle(Theme.text2).lineLimit(1)
+                            .numericTextTransition(for: [model.rules.count, model.activeRuleCount])
                     }
                     Spacer(minLength: 6)
                     Button("+ Add") { model.addEmptyRule() }
@@ -233,6 +234,7 @@ private struct RuleEditor: View {
                     if rule.action == .respond {
                         PanelRow(label: "Status", labelWidth: 150) {
                             TextField("", value: $rule.statusCode, format: .number.grouping(.never)).boxed(width: 70)
+                                .contentTransition(.numericText())
                             if OverrideRule.statusRange.contains(rule.statusCode) {
                                 Text("Use 100–599").font(.system(size: 11.5)).foregroundStyle(Theme.text2)
                             } else {

@@ -188,6 +188,7 @@ private struct OverridesWarning: View {
             Label {
                 Text(count == 1 ? "1 override active" : "\(count) overrides active")
                     .foregroundStyle(Theme.text)
+                    .numericTextTransition(for: count)
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Theme.warn)
@@ -288,10 +289,12 @@ private struct StripItemGeometry {
             .matchedGeometryEffect(id: Key(item: item, element: .title), in: namespace, properties: .position, anchor: .leading)
     }
 
+    @MainActor
     func errorCount(_ count: Int, zeroColor: Color = Theme.text2) -> some View {
         Text(String(count))
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(count > 0 ? Theme.bad : zeroColor)
+            .numericTextTransition(for: count)
             .matchedGeometryEffect(id: Key(item: item, element: .errors), in: namespace, properties: .position, anchor: .trailing)
     }
 }

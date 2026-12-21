@@ -81,6 +81,28 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 // MARK: - Shared pieces
 
+private struct NumericTextTransition<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lastChange: ContinuousClock.Instant?
+    let value: Value
+
+    func body(content: Content) -> some View {
+        let now = ContinuousClock.now
+        let wasQuiet = lastChange.map { $0.duration(to: now) >= .seconds(3) } ?? true
+        content
+            .contentTransition(reduceMotion ? .identity : .numericText())
+            .animation(!reduceMotion && wasQuiet ? .easeOut(duration: 0.16) : nil, value: value)
+            .onChange(of: value) { lastChange = .now }
+    }
+}
+
+extension View {
+    /// Animates a changed number after a quiet interval.
+    func numericTextTransition(for value: some Equatable) -> some View {
+        modifier(NumericTextTransition(value: value))
+    }
+}
+
 private struct PigeonGlass<Surface: Shape>: ViewModifier {
     let shape: Surface
     let fallback: Color
