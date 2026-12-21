@@ -1,0 +1,24 @@
+{
+  "name": "pigeon-launch-video",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "audio": "node scripts/make-audio.mjs",
+    "render": "remotion render src/index.ts PigeonLaunch out/pigeon-launch.mp4 --codec h264 --crf 18 --audio-codec aac --audio-bitrate 320k"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.550",
+    "@remotion/google-fonts": "4.0.550",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.550"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "typescript": "^7.0.2"
+  }
+}

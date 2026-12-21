@@ -92,12 +92,36 @@ public final class ProxyServer: @unchecked Sendable {
 
     public func clearPinnedHosts() { tlsHealth.clearPinned() }
 
+    private var decryptsThisMacValue = false
+
+    /// Mirrors "Capture this Mac". While it is off, HTTPS from apps on this Mac is passed through without
+    /// decryption. Apps started while capture was on (Claude Code sessions, for one, are handed
+    /// `HTTPS_PROXY=127.0.0.1:<port>`) keep using the proxy after it is turned off. Decrypting them would make
+    /// every client that does not read the macOS keychain (Node, Python, Go…) fail the certificate check.
+    public var decryptsThisMac: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return decryptsThisMacValue }
+        set { lock.lock(); decryptsThisMacValue = newValue; lock.unlock() }
+    }
+
+    /// True for a TLS connection from an app on this Mac (not a simulator) while "Capture this Mac" is off.
+    /// A local connection whose process can't be found counts as this Mac's: passing it through keeps it working.
+    func passesThroughThisMac(_ channel: Channel) -> Bool {
+        guard !decryptsThisMac, let ip = channel.remoteAddress?.ipAddress, Self.isLoopback(ip) else { return false }
+        switch origin(of: channel) {
+        case .simulator, .simulatorSystem: return false
+        case .mac, nil: return true
+        }
+    }
+
+    static func isLoopback(_ ip: String) -> Bool {
+        ip.hasPrefix("127.") || ip == "::1" || ip == "::ffff:127.0.0.1"
+    }
+
     func emit(_ event: TrafficEvent) { onEvent(event) }
 
     /// Finds which Mac app or simulator opened a connection from this Mac, once, when it opens.
     func registerOrigin(of channel: Channel) {
-        guard let address = channel.remoteAddress, let ip = address.ipAddress,
-              ip.hasPrefix("127.") || ip == "::1" || ip == "::ffff:127.0.0.1",
+        guard let address = channel.remoteAddress, let ip = address.ipAddress, Self.isLoopback(ip),
               let clientPort = address.port, let serverPort = port,
               let origin = localProcesses.origin(clientPort: UInt16(clientPort), serverPort: UInt16(serverPort))
         else { return }

@@ -667,6 +667,10 @@ private struct HeadersBlock: View {
                                     TokenExpiryPill(expiry: expiry)
                                 }
                             }
+                            if let token = JWTScanner.firstToken(in: header.value) {
+                                JWTDecodeTag(token: token, source: "\(title) header \(header.name)")
+                                    .padding(.trailing, 5)
+                            }
                             Text("\"\(header.value)\"").foregroundStyle(Theme.string).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -904,8 +908,10 @@ struct BodyView: View, Equatable {
             let isCut = full.count > displayLimit
             let shown = isCut ? String(full.prefix(displayLimit)) + "\n… (cut for display)" : full
             let isJSON = format == .json || content.isJSON || looksLikeJSON(contentType: content.contentType, body: shown)
-            if isJSON || shown.count > CodeAppearance.highlightrCharacterLimit {
-                return .fastCode(box: JSONCodeRenderer.render(text: shown, highlightJSON: isJSON), isCut: isCut)
+            let hasToken = shown.count <= JWTScanner.bodyLimit && JWTScanner.firstToken(in: shown) != nil
+            if isJSON || hasToken || shown.count > CodeAppearance.highlightrCharacterLimit {
+                return .fastCode(box: JSONCodeRenderer.render(text: shown, highlightJSON: isJSON, decodeTags: true),
+                                 isCut: isCut)
             }
             return .smallCode(source: shown, contentType: content.contentType, isCut: isCut)
         }
@@ -1172,10 +1178,15 @@ struct KeyValueTable: View {
                             .frame(width: nameWidth, alignment: .leading)
                             .lineLimit(2)
                             .help(row.name)
-                        Text(row.value.isEmpty ? "—" : row.value)
-                            .foregroundStyle(row.value.isEmpty ? .tertiary : .primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if let token = JWTScanner.firstToken(in: row.value) {
+                                JWTDecodeTag(token: token, source: row.name.isEmpty ? nil : "Field \(row.name)")
+                            }
+                            Text(row.value.isEmpty ? "—" : row.value)
+                                .foregroundStyle(row.value.isEmpty ? .tertiary : .primary)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .font(.system(.callout, design: .monospaced))
                     .padding(.vertical, 3)
@@ -1276,42 +1287,55 @@ struct JSONTreeView: View {
     }
 
     var body: some View {
-        ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(visible) { node in
-                    HStack(spacing: 4) {
-                        Color.clear.frame(width: CGFloat(node.depth) * 14, height: 1)
-                        if node.children != nil {
-                            Image(systemName: isOpen(node) ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(Theme.text3)
-                                .frame(width: 10)
-                        } else {
-                            Color.clear.frame(width: 10, height: 1)
-                        }
-                        Text(node.key).fontWeight(.medium)
-                        Text(":").foregroundStyle(Theme.text3)
-                        Text(node.value).foregroundStyle(color(node.kind)).lineLimit(1)
-                            .textSelection(.enabled)
+        // A two-axis ScrollView proposes no width, so small content would centre and the lazy stack would take
+        // its width from the first rows it measures, wrapping keys and cutting values in later ones. Pin the
+        // content to at least the viewport, top-leading, and let each row keep its natural one-line width.
+        GeometryReader { viewport in
+            ScrollView([.vertical, .horizontal]) {
+                rows
+                    .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
+            }
+        }
+    }
+
+    private var rows: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(visible) { node in
+                HStack(spacing: 4) {
+                    Color.clear.frame(width: CGFloat(node.depth) * 14, height: 1)
+                    if node.children != nil {
+                        Image(systemName: isOpen(node) ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Theme.text3)
+                            .frame(width: 10)
+                    } else {
+                        Color.clear.frame(width: 10, height: 1)
                     }
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard node.children != nil else { return }
-                        if toggled.contains(node.id) { toggled.remove(node.id) } else { toggled.insert(node.id) }
+                    Text(node.key).fontWeight(.medium).lineLimit(1)
+                    Text(":").foregroundStyle(Theme.text3)
+                    if node.kind == .string, let token = JWTScanner.firstToken(in: node.value) {
+                        JWTDecodeTag(token: token, source: "Field \(node.path)")
                     }
-                    .contextMenu {
-                        Button("Copy Value") { Clipboard.copy(node.kind == .string ? String(node.value.dropFirst().dropLast()) : node.value) }
-                            .disabled(node.children != nil)
-                        Button("Copy Path") { Clipboard.copy(node.path) }
-                        Button("Copy Key") { Clipboard.copy(node.key) }
-                    }
+                    Text(node.value).foregroundStyle(color(node.kind)).lineLimit(1)
+                        .textSelection(.enabled)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .font(.system(size: 12, design: .monospaced))
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard node.children != nil else { return }
+                    if toggled.contains(node.id) { toggled.remove(node.id) } else { toggled.insert(node.id) }
+                }
+                .contextMenu {
+                    Button("Copy Value") { Clipboard.copy(node.kind == .string ? String(node.value.dropFirst().dropLast()) : node.value) }
+                        .disabled(node.children != nil)
+                    Button("Copy Path") { Clipboard.copy(node.path) }
+                    Button("Copy Key") { Clipboard.copy(node.key) }
                 }
             }
-            .padding(.top, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.top, 4)
     }
 
     private func color(_ kind: JSONNode.Kind) -> Color {
